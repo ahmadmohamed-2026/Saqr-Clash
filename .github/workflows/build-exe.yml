@@ -36,6 +36,7 @@ jobs:
               width: 1280,
               height: 720,
               title: 'Saqr Clash',
+              icon: path.join(__dirname, 'build', 'icon.ico'),
               autoHideMenuBar: true,
               webPreferences: {
                 nodeIntegration: false,
@@ -49,15 +50,52 @@ jobs:
           app.on('window-all-closed', () => {
             if (process.platform !== 'darwin') app.quit();
           });
-          '@ | Set-Content -Path "electron-main.js" -Encoding UTF8
+          '@ | Set-Content -Path "electron-main.cjs" -Encoding UTF8
 
           $pkg = Get-Content -Raw -Path "package.json" | ConvertFrom-Json
           $pkg.version = "1.0.0"
           $pkg | ConvertTo-Json -Depth 10 | Set-Content -Path "package.json" -Encoding UTF8
 
-          npm install --save-dev --legacy-peer-deps electron electron-builder
+          npm install --save-dev --legacy-peer-deps electron electron-builder jimp png-to-ico
 
-          npx electron-builder --win nsis --x64 --publish never --config.extraMetadata.main=electron-main.js --config.productName="Saqr Clash" --config.directories.output=dist-electron --config.files="dist/**/*" --config.files="electron-main.js" --config.files="package.json"
+          New-Item -ItemType Directory -Force -Path "build" | Out-Null
+
+          $iconSource = Get-ChildItem -Filter "icon*.png" | Select-Object -First 1
+          if ($iconSource) {
+            $iconPath = $iconSource.Name
+            node -e "
+              const fs = require('fs');
+              const { Jimp } = require('jimp');
+              const pngToIco = require('png-to-ico');
+              (async () => {
+                const img = await Jimp.read(process.argv[1]);
+                img.resize({ w: 256, h: 256 });
+                await img.write('build/clean-icon.png');
+                const icoBuf = await pngToIco('build/clean-icon.png');
+                fs.writeFileSync('build/icon.ico', icoBuf);
+              })();
+            " "$iconPath"
+            Remove-Item -Path $iconPath -Force
+          }
+
+          $builderArgs = @(
+            "--win", "nsis", "--x64", "--publish", "never",
+            "--config.extraMetadata.main=electron-main.cjs",
+            "--config.productName=Saqr Clash",
+            "--config.directories.output=dist-electron",
+            "--config.files=dist/**/*",
+            "--config.files=electron-main.cjs",
+            "--config.files=package.json"
+          )
+
+          if (Test-Path "build/icon.ico") {
+            $builderArgs += "--config.win.icon=build/icon.ico"
+            $builderArgs += "--config.nsis.installerIcon=build/icon.ico"
+            $builderArgs += "--config.nsis.uninstallerIcon=build/icon.ico"
+            $builderArgs += "--config.files=build/icon.ico"
+          }
+
+          npx electron-builder @builderArgs
 
           $installer = Get-ChildItem -Path "dist-electron" -Filter "*.exe" | Select-Object -First 1
           if ($installer) {
