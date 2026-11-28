@@ -22,7 +22,22 @@ jobs:
         run: npm install --legacy-peer-deps
 
       - name: Build web app
-        run: npm run build
+        shell: pwsh
+        run: |
+          if (Test-Path "vite.config.ts") {
+            $viteCfg = Get-Content -Raw -Path "vite.config.ts"
+            if ($viteCfg -notmatch "base\s*:") {
+              $viteCfg = $viteCfg -replace "defineConfig\(\s*\{", "defineConfig({`r`n  base: './',"
+              Set-Content -Path "vite.config.ts" -Value $viteCfg -Encoding UTF8
+            }
+          }
+          npm run build
+          if (Test-Path "dist/index.html") {
+            $html = Get-Content -Raw -Path "dist/index.html"
+            $html = $html -replace 'src="/', 'src="./'
+            $html = $html -replace 'href="/', 'href="./'
+            Set-Content -Path "dist/index.html" -Value $html -Encoding UTF8
+          }
 
       - name: Prepare Electron and build EXE
         shell: pwsh
