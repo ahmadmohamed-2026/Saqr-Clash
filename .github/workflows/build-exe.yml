@@ -56,10 +56,15 @@ jobs:
           $pkg | ConvertTo-Json -Depth 10 | Set-Content -Path "package.json" -Encoding UTF8
 
           npm install --save-dev --legacy-peer-deps electron electron-builder
-          npx electron-builder --win nsis --x64 --publish never --config.extraMetadata.main=electron-main.js --config.productName="Saqr Clash" --config.artifactName="Saqr Clash.${ext}" --config.directories.output=dist-electron --config.files="dist/**/*" --config.files="electron-main.js" --config.files="package.json"
+          npx electron-builder --win nsis --x64 --publish never --config.extraMetadata.main=electron-main.js --config.productName="Saqr Clash" --config.directories.output=dist-electron --config.files="dist/**/*" --config.files="electron-main.js" --config.files="package.json"
+
+          $installer = Get-ChildItem -Path "dist-electron" -Filter "*.exe" | Select-Object -First 1
+          if ($installer) {
+            Rename-Item -Path $installer.FullName -NewName "Saqr Clash.exe" -Force
+          }
 
       - name: Upload EXE artifact
         uses: actions/upload-artifact@v4
         with:
           name: Saqr-Clash-Windows
-          path: dist-electron/*.exe
+          path: dist-electron/Saqr Clash.exe
