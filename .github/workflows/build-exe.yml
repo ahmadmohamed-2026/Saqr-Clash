@@ -36,6 +36,7 @@ jobs:
               width: 1280,
               height: 720,
               title: 'Saqr Clash',
+              icon: path.join(__dirname, 'icon.ico'),
               autoHideMenuBar: true,
               webPreferences: {
                 nodeIntegration: false,
@@ -51,8 +52,18 @@ jobs:
           });
           '@ | Set-Content -Path "electron-main.js" -Encoding UTF8
 
-          npm install --save-dev --legacy-peer-deps electron electron-builder
-          npx electron-builder --win nsis --x64 --publish never --config.extraMetadata.main=electron-main.js --config.productName="Saqr Clash" --config.directories.output=dist-electron --config.files="dist/**/*" --config.files="electron-main.js" --config.files="package.json"
+          $pkg = Get-Content -Raw -Path "package.json" | ConvertFrom-Json
+          $pkg.version = "1.0.0"
+          $pkg | ConvertTo-Json -Depth 10 | Set-Content -Path "package.json" -Encoding UTF8
+
+          npm install --save-dev --legacy-peer-deps electron electron-builder png-to-ico
+
+          if (Test-Path "icon.png") {
+            node -e "const pngToIco = require('png-to-ico'); const fs = require('fs'); pngToIco('icon.png').then(buf => fs.writeFileSync('icon.ico', buf));"
+            npx electron-builder --win nsis --x64 --publish never --config.extraMetadata.main=electron-main.js --config.productName="Saqr Clash" --config.artifactName="Saqr Clash.${ext}" --config.directories.output=dist-electron --config.files="dist/**/*" --config.files="electron-main.js" --config.files="package.json" --config.win.icon=icon.ico
+          } else {
+            npx electron-builder --win nsis --x64 --publish never --config.extraMetadata.main=electron-main.js --config.productName="Saqr Clash" --config.artifactName="Saqr Clash.${ext}" --config.directories.output=dist-electron --config.files="dist/**/*" --config.files="electron-main.js" --config.files="package.json"
+          }
 
       - name: Upload EXE artifact
         uses: actions/upload-artifact@v4
