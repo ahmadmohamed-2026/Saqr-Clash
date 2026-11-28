@@ -60,42 +60,66 @@ jobs:
 
           New-Item -ItemType Directory -Force -Path "build" | Out-Null
 
+          $hasIcon = $false
           $iconSource = Get-ChildItem -Filter "icon*.png" | Select-Object -First 1
           if ($iconSource) {
             $iconPath = $iconSource.Name
+            Copy-Item -Path $iconPath -Destination "build/icon.png" -Force
             node -e "
               const fs = require('fs');
               const { Jimp } = require('jimp');
               const pngToIco = require('png-to-ico');
               (async () => {
-                const img = await Jimp.read(process.argv[1]);
+                const img = await Jimp.read('build/icon.png');
                 img.resize({ w: 256, h: 256 });
                 await img.write('build/clean-icon.png');
                 const icoBuf = await pngToIco('build/clean-icon.png');
                 fs.writeFileSync('build/icon.ico', icoBuf);
               })();
-            " "$iconPath"
-            Remove-Item -Path $iconPath -Force
+            "
+            if (Test-Path "build/icon.ico") {
+              $hasIcon = $true
+            }
           }
 
-          $builderArgs = @(
-            "--win", "nsis", "--x64", "--publish", "never",
-            "--config.extraMetadata.main=electron-main.cjs",
-            "--config.productName=Saqr Clash",
-            "--config.directories.output=dist-electron",
-            "--config.files=dist/**/*",
-            "--config.files=electron-main.cjs",
-            "--config.files=package.json"
-          )
-
-          if (Test-Path "build/icon.ico") {
-            $builderArgs += "--config.win.icon=build/icon.ico"
-            $builderArgs += "--config.nsis.installerIcon=build/icon.ico"
-            $builderArgs += "--config.nsis.uninstallerIcon=build/icon.ico"
-            $builderArgs += "--config.files=build/icon.ico"
+          $builderConfig = @{
+            productName = "Saqr Clash"
+            directories = @{
+              output = "dist-electron"
+            }
+            extraMetadata = @{
+              main = "electron-main.cjs"
+            }
+            files = @(
+              "dist/**/*",
+              "electron-main.cjs",
+              "package.json"
+            )
+            win = @{
+              target = @(
+                @{
+                  target = "nsis"
+                  arch = @("x64")
+                }
+              )
+            }
+            nsis = @{
+              oneClick = $false
+              allowToChangeInstallationDirectory = $true
+            }
           }
 
-          npx electron-builder @builderArgs
+          if ($hasIcon) {
+            $builderConfig.files += "build/icon.png"
+            $builderConfig.files += "build/icon.ico"
+            $builderConfig.win.icon = "build/icon.ico"
+            $builderConfig.nsis.installerIcon = "build/icon.ico"
+            $builderConfig.nsis.uninstallerIcon = "build/icon.ico"
+          }
+
+          $builderConfig | ConvertTo-Json -Depth 10 | Set-Content -Path "electron-builder.json" -Encoding UTF8
+
+          npx electron-builder --config electron-builder.json --publish never
 
           $installer = Get-ChildItem -Path "dist-electron" -Filter "*.exe" | Select-Object -First 1
           if ($installer) {
