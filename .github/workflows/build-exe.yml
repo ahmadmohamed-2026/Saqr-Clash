@@ -55,49 +55,16 @@ jobs:
           $pkg.version = "1.0.0"
           $pkg | ConvertTo-Json -Depth 10 | Set-Content -Path "package.json" -Encoding UTF8
 
-          New-Item -ItemType Directory -Force -Path "build" | Out-Null
-
-          if (Test-Path "icon.png") {
-            Add-Type -AssemblyName System.Drawing
-            try {
-              $img = [System.Drawing.Image]::FromFile("icon.png")
-              $bmp = New-Object System.Drawing.Bitmap($img, 256, 256)
-              $ms = New-Object System.IO.MemoryStream
-              $bmp.Save($ms, [System.Drawing.Imaging.ImageFormat]::Png)
-              $pngBytes = $ms.ToArray()
-
-              $fs = New-Object System.IO.FileStream("build\icon.ico", [System.IO.FileMode]::Create)
-              $bw = New-Object System.IO.BinaryWriter($fs)
-              # ICO header (6 bytes)
-              $bw.Write([UInt16]0)
-              $bw.Write([UInt16]1)
-              $bw.Write([UInt16]1)
-              # ICONDIRENTRY (16 bytes) - 0 means 256px
-              $bw.Write([Byte]0)
-              $bw.Write([Byte]0)
-              $bw.Write([Byte]0)
-              $bw.Write([Byte]0)
-              $bw.Write([UInt16]1)
-              $bw.Write([UInt16]32)
-              $bw.Write([UInt32]$pngBytes.Length)
-              $bw.Write([UInt32]22)
-              # PNG payload
-              $bw.Write($pngBytes)
-              $bw.Close()
-              $fs.Close()
-              $img.Dispose()
-              $bmp.Dispose()
-            } catch {
-              Write-Host "Using fallback icon"
-            }
-            Remove-Item -Force "icon.png"
-          }
-
           npm install --save-dev --legacy-peer-deps electron electron-builder
-          npx electron-builder --win nsis --x64 --publish never --config.extraMetadata.main=electron-main.js --config.productName="Saqr Clash" --config.artifactName="Saqr Clash.${ext}" --config.directories.output=dist-electron --config.files="dist/**/*" --config.files="electron-main.js" --config.files="package.json"
+          npx electron-builder --win nsis --x64 --publish never --config.extraMetadata.main=electron-main.js --config.productName="Saqr Clash" --config.artifactName="SaqrClash-Installer.${ext}" --config.directories.output=dist-electron --config.files="dist/**/*" --config.files="electron-main.js" --config.files="package.json"
+
+          $builtExe = Get-ChildItem -Path "dist-electron" -Filter "*.exe" | Select-Object -First 1
+          if ($builtExe) {
+            Rename-Item -Path $builtExe.FullName -NewName "Saqr Clash.exe" -Force
+          }
 
       - name: Upload EXE artifact
         uses: actions/upload-artifact@v4
         with:
           name: Saqr-Clash-Windows
-          path: dist-electron/*.exe
+          path: dist-electron/Saqr Clash.exe
