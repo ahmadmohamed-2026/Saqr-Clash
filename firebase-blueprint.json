@@ -1,0 +1,90 @@
+{
+  "entities": {
+    "UserProfile": {
+      "title": "UserProfile",
+      "description": "Publicly non-sensitive combatant profile, currency balance, avatar, and equipped gear identifiers.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "playerName": { "type": "string", "minLength": 2, "maxLength": 24 },
+        "nameConfirmed": { "type": "boolean" },
+        "avatarId": { "type": "string", "minLength": 1, "maxLength": 64, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "customAvatarData": { "type": "string", "maxLength": 65000 },
+        "coins": { "type": "number" },
+        "xp": { "type": "number" },
+        "kills": { "type": "number" },
+        "assists": { "type": "number" },
+        "wins": { "type": "number" },
+        "matches": { "type": "number" },
+        "equippedOutfitId": { "type": "string", "minLength": 1, "maxLength": 64, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "equippedHelmetId": { "type": "string", "minLength": 1, "maxLength": 64, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "equippedArmorId": { "type": "string", "minLength": 1, "maxLength": 64, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "equippedWeaponSkinId": { "type": "string", "minLength": 1, "maxLength": 64, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "equippedGrenadeSkinId": { "type": "string", "minLength": 1, "maxLength": 64, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "equippedSmokeSkinId": { "type": "string", "minLength": 1, "maxLength": 64, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "equippedMolotovSkinId": { "type": "string", "minLength": 1, "maxLength": 64, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "uid",
+        "playerName",
+        "nameConfirmed",
+        "avatarId",
+        "customAvatarData",
+        "coins",
+        "xp",
+        "kills",
+        "assists",
+        "wins",
+        "matches",
+        "equippedOutfitId",
+        "equippedHelmetId",
+        "equippedArmorId",
+        "equippedWeaponSkinId",
+        "equippedGrenadeSkinId",
+        "equippedSmokeSkinId",
+        "equippedMolotovSkinId",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "UserPrivateAccount": {
+      "title": "UserPrivateAccount",
+      "description": "Isolated PII document storing the authenticated account email/identifier.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "email": { "type": "string", "minLength": 3, "maxLength": 160 },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "email", "updatedAt"]
+    },
+    "UserInventoryItem": {
+      "title": "UserInventoryItem",
+      "description": "Owned cosmetic item (outfit, helmet, armor vest, or weapon/throwable skin).",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "itemId": { "type": "string", "minLength": 1, "maxLength": 64, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "itemType": { "type": "string", "enum": ["outfit", "helmet", "armor", "skin"] },
+        "acquiredAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ownerId", "itemId", "itemType", "acquiredAt"]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/UserProfile" },
+      "description": "Owner-isolated player profile, coins, avatar, stats, and equipped loadout IDs."
+    },
+    "/users/{userId}/private/{docId}": {
+      "schema": { "$ref": "#/entities/UserPrivateAccount" },
+      "description": "Isolated PII subcollection storing the user email or account identifier."
+    },
+    "/users/{userId}/inventory/{itemId}": {
+      "schema": { "$ref": "#/entities/UserInventoryItem" },
+      "description": "Subcollection of unlocked and purchased outfits, helmets, armor vests, and skins."
+    }
+  }
+}

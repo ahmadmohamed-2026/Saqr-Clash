@@ -1,0 +1,6 @@
+{
+  "name": "الساحة",
+  "description": "الساحة — 3D multiplayer tactical battle royale shooter with customizable outfits, squad rooms, vehicles, weapons, loot, and shrinking combat zone.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

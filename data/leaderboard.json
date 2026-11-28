@@ -1,0 +1,65 @@
+[
+  {
+    "playerKey": "احمد",
+    "name": "احمد",
+    "outfitId": "urban_scout_free",
+    "kills": 1,
+    "wins": 0,
+    "matches": 2,
+    "updatedAt": 1795877229919
+  },
+  {
+    "playerKey": "p1",
+    "name": "P1",
+    "outfitId": "desert_phantom",
+    "kills": 0,
+    "wins": 0,
+    "matches": 2,
+    "updatedAt": 1795878849047
+  },
+  {
+    "playerKey": "p2",
+    "name": "P2",
+    "outfitId": "desert_phantom",
+    "kills": 0,
+    "wins": 0,
+    "matches": 2,
+    "updatedAt": 1795878849048
+  },
+  {
+    "playerKey": "p3",
+    "name": "P3",
+    "outfitId": "desert_phantom",
+    "kills": 0,
+    "wins": 0,
+    "matches": 2,
+    "updatedAt": 1795878849049
+  },
+  {
+    "playerKey": "f1",
+    "name": "F1",
+    "outfitId": "desert_phantom",
+    "kills": 0,
+    "wins": 0,
+    "matches": 1,
+    "updatedAt": 1795878847898
+  },
+  {
+    "playerKey": "f2",
+    "name": "F2",
+    "outfitId": "desert_phantom",
+    "kills": 0,
+    "wins": 0,
+    "matches": 1,
+    "updatedAt": 1795878847899
+  },
+  {
+    "playerKey": "f3",
+    "name": "F3",
+    "outfitId": "desert_phantom",
+    "kills": 0,
+    "wins": 0,
+    "matches": 1,
+    "updatedAt": 1795878847899
+  }
+]
