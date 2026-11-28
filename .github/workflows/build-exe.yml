@@ -55,37 +55,46 @@ jobs:
           $pkg.version = "1.0.0"
           $pkg | ConvertTo-Json -Depth 10 | Set-Content -Path "package.json" -Encoding UTF8
 
-          npm install --save-dev --legacy-peer-deps electron electron-builder jimp png-to-ico
+          New-Item -ItemType Directory -Force -Path "build" | Out-Null
 
-          $iconArg = ""
           if (Test-Path "icon.png") {
-            node -e "
-              const fs = require('fs');
-              const { Jimp } = require('jimp');
-              const pngToIco = require('png-to-ico');
-              (async () => {
-                try {
-                  const img = await Jimp.read('icon.png');
-                  img.resize({ w: 256, h: 256 });
-                  await img.write('clean-icon.png');
-                  const buf = await pngToIco('clean-icon.png');
-                  fs.writeFileSync('icon.ico', buf);
-                  fs.writeFileSync('icon-ready.txt', 'yes');
-                } catch (e) {
-                  console.log('Icon skipped:', e.message);
-                }
-              })();
-            "
-            if (Test-Path "icon-ready.txt") {
-              $iconArg = "--config.win.icon=icon.ico"
+            Add-Type -AssemblyName System.Drawing
+            try {
+              $img = [System.Drawing.Image]::FromFile("icon.png")
+              $bmp = New-Object System.Drawing.Bitmap($img, 256, 256)
+              $ms = New-Object System.IO.MemoryStream
+              $bmp.Save($ms, [System.Drawing.Imaging.ImageFormat]::Png)
+              $pngBytes = $ms.ToArray()
+
+              $fs = New-Object System.IO.FileStream("build\icon.ico", [System.IO.FileMode]::Create)
+              $bw = New-Object System.IO.BinaryWriter($fs)
+              # ICO header (6 bytes)
+              $bw.Write([UInt16]0)
+              $bw.Write([UInt16]1)
+              $bw.Write([UInt16]1)
+              # ICONDIRENTRY (16 bytes) - 0 means 256px
+              $bw.Write([Byte]0)
+              $bw.Write([Byte]0)
+              $bw.Write([Byte]0)
+              $bw.Write([Byte]0)
+              $bw.Write([UInt16]1)
+              $bw.Write([UInt16]32)
+              $bw.Write([UInt32]$pngBytes.Length)
+              $bw.Write([UInt32]22)
+              # PNG payload
+              $bw.Write($pngBytes)
+              $bw.Close()
+              $fs.Close()
+              $img.Dispose()
+              $bmp.Dispose()
+            } catch {
+              Write-Host "Using fallback icon"
             }
+            Remove-Item -Force "icon.png"
           }
 
-          if ($iconArg -ne "") {
-            npx electron-builder --win nsis --x64 --publish never --config.extraMetadata.main=electron-main.js --config.productName="Saqr Clash" --config.artifactName="Saqr Clash.${ext}" --config.directories.output=dist-electron --config.files="dist/**/*" --config.files="electron-main.js" --config.files="package.json" $iconArg
-          } else {
-            npx electron-builder --win nsis --x64 --publish never --config.extraMetadata.main=electron-main.js --config.productName="Saqr Clash" --config.artifactName="Saqr Clash.${ext}" --config.directories.output=dist-electron --config.files="dist/**/*" --config.files="electron-main.js" --config.files="package.json"
-          }
+          npm install --save-dev --legacy-peer-deps electron electron-builder
+          npx electron-builder --win nsis --x64 --publish never --config.extraMetadata.main=electron-main.js --config.productName="Saqr Clash" --config.artifactName="Saqr Clash.${ext}" --config.directories.output=dist-electron --config.files="dist/**/*" --config.files="electron-main.js" --config.files="package.json"
 
       - name: Upload EXE artifact
         uses: actions/upload-artifact@v4
