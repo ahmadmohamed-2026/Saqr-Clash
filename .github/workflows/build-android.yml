@@ -60,6 +60,24 @@ jobs:
         run: |
           export ANDROID_HOME=/usr/local/lib/android/sdk
           export PATH=$ANDROID_HOME/cmdline-tools/latest/bin:$ANDROID_HOME/platform-tools:$PATH
+          node -e "
+            const fs = require('fs');
+            const target = 'android/build.gradle';
+            if (fs.existsSync(target)) {
+              let content = fs.readFileSync(target, 'utf8');
+              const hook = \`
+              subprojects {
+                project.configurations.all {
+                  resolutionStrategy.force 'org.jetbrains.kotlin:kotlin-stdlib:1.8.22', 'org.jetbrains.kotlin:kotlin-stdlib-jdk7:1.8.22', 'org.jetbrains.kotlin:kotlin-stdlib-jdk8:1.8.22'
+                }
+              }
+              \`;
+              if (!content.includes('resolutionStrategy.force')) {
+                content = content + '\n' + hook;
+                fs.writeFileSync(target, content, 'utf8');
+              }
+            }
+          "
           cd android
           chmod +x gradlew
           ./gradlew assembleDebug
