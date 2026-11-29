@@ -1,9 +1,12 @@
 import React, { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
 import {
+  ConfirmationResult,
+  RecaptchaVerifier,
   User,
   createUserWithEmailAndPassword,
   onAuthStateChanged,
   signInWithEmailAndPassword,
+  signInWithPhoneNumber,
   signInWithPopup,
   signOut,
   updateProfile,
@@ -82,10 +85,15 @@ interface FirebaseAuthContextValue {
   profileLoading: boolean;
   ownedIds: Set<string>;
   authError: string | null;
+  phoneOtpSent: boolean;
+  phoneOtpTarget: string;
   clearAuthError: () => void;
   enterOfflineMode: (initialName?: string, markConfirmed?: boolean) => void;
   signUpWithEmail: (name: string, email: string, password: string) => Promise<void>;
   signInWithEmail: (email: string, password: string) => Promise<void>;
+  sendPhoneOtp: (phoneE164: string, recaptchaContainer: HTMLElement | string, initialName?: string) => Promise<boolean>;
+  verifyPhoneOtp: (otpCode: string) => Promise<boolean>;
+  resetPhoneOtp: () => void;
   signInWithGoogle: () => Promise<void>;
   signInWithFacebook: () => Promise<void>;
   signInWithTikTok: () => Promise<void>;
@@ -245,6 +253,21 @@ function mapAuthErrorToArabic(err: unknown, providerLabel: string): string {
   ) {
     return 'البريد الإلكتروني أو كلمة المرور غير صحيحة.';
   }
+  if (message.includes('invalid-phone-number') || message.includes('missing-phone-number')) {
+    return 'رقم الموبايل غير صحيح. اختر رمز الدولة وأدخل الرقم بشكل صحيح.';
+  }
+  if (message.includes('invalid-verification-code')) {
+    return 'كود التحقق غير صحيح. تأكد من الأرقام وحاول مجدداً.';
+  }
+  if (message.includes('code-expired')) {
+    return 'انتهت صلاحية الكود. أعد إرسال كود تحقق جديد.';
+  }
+  if (message.includes('captcha-check-failed') || message.includes('missing-recaptcha-token')) {
+    return 'تعذر إتمام التحقق الأمني (reCAPTCHA). حاول مجدداً.';
+  }
+  if (message.includes('quota-exceeded')) {
+    return 'تم استنفاد حد رسائل SMS اليومي — يمكنك التسجيل فوراً عبر Gmail / Google.';
+  }
   if (message.includes('too-many-requests')) {
     return 'محاولات كثيرة متتالية. يرجى الانتظار لحظات والمحاولة مجدداً.';
   }
@@ -270,7 +293,11 @@ export const FirebaseAuthProvider: React.FC<{ children: React.ReactNode }> = ({ 
     initialOffline ? loadOfflineInventory() : new Set(),
   );
   const [authError, setAuthError] = useState<string | null>(null);
+  const [phoneOtpSent, setPhoneOtpSent] = useState<boolean>(false);
+  const [phoneOtpTarget, setPhoneOtpTarget] = useState<string>('');
   const pendingSignupNameRef = useRef<string | null>(null);
+  const recaptchaVerifierRef = useRef<RecaptchaVerifier | null>(null);
+  const phoneConfirmationRef = useRef<ConfirmationResult | null>(null);
 
   const enterOfflineMode = useCallback((initialName?: string, markConfirmed = false) => {
     setAuthError(null);
@@ -361,7 +388,7 @@ export const FirebaseAuthProvider: React.FC<{ children: React.ReactNode }> = ({ 
           });
           batch.set(privateRef, {
             uid: user.uid,
-            email: user.email || `${user.uid}@saha.local`,
+            email: user.email || user.phoneNumber || `${user.uid}@saha.local`,
             updatedAt: serverTimestamp(),
           });
           await batch.commit();
@@ -503,6 +530,103 @@ export const FirebaseAuthProvider: React.FC<{ children: React.ReactNode }> = ({ 
     }
   }, [enterOfflineMode]);
 
+  const resetPhoneOtp = useCallback(() => {
+    setAuthError(null);
+    setPhoneOtpSent(false);
+    setPhoneOtpTarget('');
+    phoneConfirmationRef.current = null;
+    if (recaptchaVerifierRef.current) {
+      try {
+        recaptchaVerifierRef.current.clear();
+      } catch {
+        // Ignore cleanup failure on detached container
+      }
+      recaptchaVerifierRef.current = null;
+    }
+  }, []);
+
+  const sendPhoneOtp = useCallback(
+    async (phoneE164: string, recaptchaContainer: HTMLElement | string, initialName?: string): Promise<boolean> => {
+      setAuthError(null);
+      const cleanPhone = phoneE164.replace(/[\s()-]/g, '').trim();
+      if (!/^\+[1-9]\d{7,14}$/.test(cleanPhone)) {
+        setAuthError('يرجى إدخال رقم موبايل صحيح مع رمز الدولة (مثال: +201012345678).');
+        return false;
+      }
+
+      if (isFileOrElectronRuntime()) {
+        const hasName = Boolean(initialName && initialName.trim().length >= 2);
+        enterOfflineMode(hasName ? initialName : undefined, hasName);
+        return true;
+      }
+
+      if (initialName && initialName.trim().length >= 2) {
+        pendingSignupNameRef.current = sanitizeDisplayName(initialName);
+      }
+
+      if (recaptchaVerifierRef.current) {
+        try {
+          recaptchaVerifierRef.current.clear();
+        } catch {
+          // Ignore stale verifier cleanup
+        }
+        recaptchaVerifierRef.current = null;
+      }
+
+      try {
+        const verifier = new RecaptchaVerifier(auth, recaptchaContainer, {
+          size: 'invisible',
+        });
+        recaptchaVerifierRef.current = verifier;
+        const confirmation = await signInWithPhoneNumber(auth, cleanPhone, verifier);
+        phoneConfirmationRef.current = confirmation;
+        setPhoneOtpTarget(cleanPhone);
+        setPhoneOtpSent(true);
+        return true;
+      } catch (err) {
+        pendingSignupNameRef.current = null;
+        if (recaptchaVerifierRef.current) {
+          try {
+            recaptchaVerifierRef.current.clear();
+          } catch {
+            // Ignore cleanup failure
+          }
+          recaptchaVerifierRef.current = null;
+        }
+        setAuthError(mapAuthErrorToArabic(err, 'رقم الموبايل'));
+        return false;
+      }
+    },
+    [enterOfflineMode],
+  );
+
+  const verifyPhoneOtp = useCallback(async (otpCode: string): Promise<boolean> => {
+    setAuthError(null);
+    const cleanCode = otpCode.replace(/\s+/g, '').trim();
+    if (!/^\d{4,8}$/.test(cleanCode)) {
+      setAuthError('أدخل كود التحقق المكون من 6 أرقام.');
+      return false;
+    }
+    const confirmation = phoneConfirmationRef.current;
+    if (!confirmation) {
+      setAuthError('انتهت جلسة التحقق. أعد إرسال الكود أولاً.');
+      setPhoneOtpSent(false);
+      return false;
+    }
+
+    try {
+      const cred = await confirmation.confirm(cleanCode);
+      if (pendingSignupNameRef.current) {
+        await updateProfile(cred.user, { displayName: pendingSignupNameRef.current }).catch(() => {});
+      }
+      resetPhoneOtp();
+      return true;
+    } catch (err) {
+      setAuthError(mapAuthErrorToArabic(err, 'رقم الموبايل'));
+      return false;
+    }
+  }, [resetPhoneOtp]);
+
   const signInWithGoogle = useCallback(async () => {
     setAuthError(null);
     if (isFileOrElectronRuntime()) {
@@ -543,13 +667,14 @@ export const FirebaseAuthProvider: React.FC<{ children: React.ReactNode }> = ({ 
   }, [enterOfflineMode]);
 
   const logout = useCallback(async () => {
+    resetPhoneOtp();
     if (isOfflineSession) {
       setIsOfflineSession(false);
       setProfile(null);
       return;
     }
     await signOut(auth).catch(() => {});
-  }, [isOfflineSession]);
+  }, [isOfflineSession, resetPhoneOtp]);
 
   const updateIdentity = useCallback(
     async (
@@ -814,10 +939,15 @@ export const FirebaseAuthProvider: React.FC<{ children: React.ReactNode }> = ({ 
         profileLoading,
         ownedIds,
         authError,
+        phoneOtpSent,
+        phoneOtpTarget,
         clearAuthError,
         enterOfflineMode,
         signUpWithEmail,
         signInWithEmail,
+        sendPhoneOtp,
+        verifyPhoneOtp,
+        resetPhoneOtp,
         signInWithGoogle,
         signInWithFacebook,
         signInWithTikTok,
