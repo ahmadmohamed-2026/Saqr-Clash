@@ -71,6 +71,87 @@
         "acquiredAt": { "type": "string", "format": "date-time" }
       },
       "required": ["ownerId", "itemId", "itemType", "acquiredAt"]
+    },
+    "PlayerDirectoryEntry": {
+      "title": "PlayerDirectoryEntry",
+      "description": "Non-PII public lookup record indexed by exact shareable Player ID (SH-XXXXXX).",
+      "type": "object",
+      "properties": {
+        "playerCode": { "type": "string", "minLength": 9, "maxLength": 9, "pattern": "^SH-[A-Z0-9]{6}$" },
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "playerName": { "type": "string", "minLength": 2, "maxLength": 24 },
+        "avatarId": { "type": "string", "minLength": 1, "maxLength": 64, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["playerCode", "uid", "playerName", "avatarId", "updatedAt"]
+    },
+    "Friendship": {
+      "title": "Friendship",
+      "description": "Mutual friend connection or pending friend request between two authenticated players.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 3, "maxLength": 260, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "requesterUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "recipientUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "participants": { "type": "array" },
+        "requesterPlayerId": { "type": "string", "minLength": 9, "maxLength": 9, "pattern": "^SH-[A-Z0-9]{6}$" },
+        "requesterName": { "type": "string", "minLength": 2, "maxLength": 24 },
+        "requesterAvatarId": { "type": "string", "minLength": 1, "maxLength": 64, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "recipientPlayerId": { "type": "string", "minLength": 9, "maxLength": 9, "pattern": "^SH-[A-Z0-9]{6}$" },
+        "recipientName": { "type": "string", "minLength": 2, "maxLength": 24 },
+        "recipientAvatarId": { "type": "string", "minLength": 1, "maxLength": 64, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "status": { "type": "string", "enum": ["pending", "accepted"] },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "id",
+        "requesterUid",
+        "recipientUid",
+        "participants",
+        "requesterPlayerId",
+        "requesterName",
+        "requesterAvatarId",
+        "recipientPlayerId",
+        "recipientName",
+        "recipientAvatarId",
+        "status",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "RoomInvite": {
+      "title": "RoomInvite",
+      "description": "Private lobby room invitation sent from one accepted friend to another.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "friendshipId": { "type": "string", "minLength": 3, "maxLength": 260, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "fromUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "fromPlayerId": { "type": "string", "minLength": 9, "maxLength": 9, "pattern": "^SH-[A-Z0-9]{6}$" },
+        "fromName": { "type": "string", "minLength": 2, "maxLength": 24 },
+        "fromAvatarId": { "type": "string", "minLength": 1, "maxLength": 64, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "toUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "roomCode": { "type": "string", "minLength": 2, "maxLength": 16, "pattern": "^[A-Z0-9\\-]+$" },
+        "mode": { "type": "string", "enum": ["tdm", "quad_squad", "duel_1v1", "br_classic", "br_100", "custom_room"] },
+        "status": { "type": "string", "enum": ["pending", "accepted", "declined"] },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "id",
+        "friendshipId",
+        "fromUid",
+        "fromPlayerId",
+        "fromName",
+        "fromAvatarId",
+        "toUid",
+        "roomCode",
+        "mode",
+        "status",
+        "createdAt",
+        "updatedAt"
+      ]
     }
   },
   "firestore": {
@@ -85,6 +166,18 @@
     "/users/{userId}/inventory/{itemId}": {
       "schema": { "$ref": "#/entities/UserInventoryItem" },
       "description": "Subcollection of unlocked and purchased outfits, helmets, armor vests, and skins."
+    },
+    "/playerDirectory/{playerCode}": {
+      "schema": { "$ref": "#/entities/PlayerDirectoryEntry" },
+      "description": "Non-PII directory keyed by shareable Player ID (SH-XXXXXX) for exact-match friend lookup (no list scraping)."
+    },
+    "/friendships/{friendshipId}": {
+      "schema": { "$ref": "#/entities/Friendship" },
+      "description": "Mutual friend requests and accepted friendships between two players."
+    },
+    "/users/{userId}/invites/{inviteId}": {
+      "schema": { "$ref": "#/entities/RoomInvite" },
+      "description": "Private room invitations received by the player from accepted friends."
     }
   }
 }

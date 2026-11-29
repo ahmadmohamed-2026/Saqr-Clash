@@ -305,8 +305,9 @@ export default function App() {
   const pendingAutoStartRef = useRef<boolean>(false);
   const matchRewardedRef = useRef<boolean>(false);
   const inWarmupRef = useRef<boolean>(false);
+  const noServerHost = isFileOrElectronRuntime() && !window.location.host;
   const offlineModeRef = useRef<boolean>(offlineMode);
-  offlineModeRef.current = isOfflineSession || offlineMode;
+  offlineModeRef.current = isOfflineSession || offlineMode || noServerHost;
   const manualReconnectWsRef = useRef<() => void>(() => {});
   const quickChatHighlightedRef = useRef<QuickChatPresetId | null>(null);
   const quickChatHoldStartRef = useRef<number>(0);
@@ -1024,7 +1025,8 @@ export default function App() {
       fetchLeaderboard();
     };
 
-    if (isOfflineSession) {
+    const noHost = isFileOrElectronRuntime() && !window.location.host;
+    if (isOfflineSession || noHost) {
       wsRef.current?.close();
       wsRef.current = null;
       enterExplicitOfflineHost();
@@ -1039,13 +1041,6 @@ export default function App() {
     localMatchRef.current = null;
     setOfflineMode(false);
     offlineModeRef.current = false;
-
-    if (isFileOrElectronRuntime() && !window.location.host) {
-      setWsConnected(false);
-      return () => {
-        manualReconnectWsRef.current = () => {};
-      };
-    }
 
     let closedByCleanup = false;
     let reconnectTimer = 0;
@@ -1238,7 +1233,7 @@ export default function App() {
     sendWs({ type: 'toggle_ready' });
   }, [sendWs]);
 
-  const handleJoinRoom = (code: string) => {
+  const handleJoinRoom = (code: string, overrideMode?: MatchMode) => {
     const urlMatch = code.trim().match(/[?&]room=([a-zA-Z0-9-]+)/);
     const extracted = urlMatch ? urlMatch[1] : code;
     const clean = extracted.toUpperCase().replace(/[^A-Z0-9-]/g, '').slice(0, 12) || 'SAHA-1';
@@ -1256,7 +1251,7 @@ export default function App() {
       helmetId: equippedHelmet,
       armorVestId: equippedArmor,
       weaponSkinId: equippedWeaponSkin,
-      mode: roomState?.mode || 'tdm',
+      mode: overrideMode || roomState?.mode || 'tdm',
       brFormat: roomState?.brFormat || 'squad4',
       customRule: roomState?.customRule || 'respawn',
       teamId: localTeamId,
@@ -1615,7 +1610,7 @@ export default function App() {
           effectiveIsMobile={effectiveIsMobile}
           onUpdateControlSettings={handleUpdateControlSettings}
           wsConnected={wsConnected}
-          offlineMode={isOfflineSession || offlineMode}
+          offlineMode={isOfflineSession || offlineMode || noServerHost}
           leaderboardEntries={leaderboardEntries}
           leaderboardLoading={leaderboardLoading}
           leaderboardError={leaderboardError}

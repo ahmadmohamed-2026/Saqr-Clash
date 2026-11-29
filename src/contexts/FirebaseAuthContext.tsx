@@ -34,6 +34,7 @@ import {
   SkinId,
 } from '../shared/catalog';
 import { DEFAULT_AVATAR_ID, sanitizeAvatarId, sanitizeCustomAvatar } from '../shared/avatars';
+import { derivePlayerIdFromUid } from '../shared/playerId';
 import { isFileOrElectronRuntime } from '../shared/runtimeEnv';
 import {
   OperationType,
@@ -81,7 +82,9 @@ interface FirebaseAuthContextValue {
   user: User | null;
   isOfflineSession: boolean;
   isPhoneSession: boolean;
+  phoneToken: string | null;
   phoneAccountLabel: string;
+  myPlayerId: string;
   authLoading: boolean;
   profile: UserProfileDoc | null;
   profileLoading: boolean;
@@ -130,6 +133,60 @@ interface FirebaseAuthContextValue {
 
 const OFFLINE_PROFILE_KEY = 'alsaha_offline_profile_v1';
 const OFFLINE_INV_KEY = 'alsaha_offline_inv_v1';
+const LOCAL_PHONE_ACCOUNTS_KEY = 'alsaha_local_phone_accounts_v1';
+
+interface LocalPhoneAccountRecord {
+  phone: string;
+  passwordDigest: string;
+  profile: UserProfileDoc;
+  ownedIds: string[];
+}
+
+function isPureLocalFileRuntime(): boolean {
+  if (typeof window === 'undefined') return false;
+  return window.location.protocol === 'file:' || !window.location.host;
+}
+
+async function digestLocalPassword(password: string, phone: string): Promise<string> {
+  if (!password) return '';
+  const input = `${phone}:${password}`;
+  try {
+    if (typeof window !== 'undefined' && window.crypto?.subtle) {
+      const encoded = new TextEncoder().encode(input);
+      const buf = await window.crypto.subtle.digest('SHA-256', encoded);
+      return Array.from(new Uint8Array(buf))
+        .map((b) => b.toString(16).padStart(2, '0'))
+        .join('');
+    }
+  } catch {
+    // Fallback below if WebCrypto subtle is unavailable in file://
+  }
+  let h = 2166136261;
+  for (let i = 0; i < input.length; i++) {
+    h ^= input.charCodeAt(i);
+    h = Math.imul(h, 16777619);
+  }
+  return `fnv1a_${(h >>> 0).toString(16)}`;
+}
+
+function loadLocalPhoneAccounts(): Record<string, LocalPhoneAccountRecord> {
+  try {
+    const raw = window.localStorage.getItem(LOCAL_PHONE_ACCOUNTS_KEY);
+    if (!raw) return {};
+    const parsed = JSON.parse(raw) as Record<string, LocalPhoneAccountRecord>;
+    return parsed && typeof parsed === 'object' ? parsed : {};
+  } catch {
+    return {};
+  }
+}
+
+function saveLocalPhoneAccounts(map: Record<string, LocalPhoneAccountRecord>) {
+  try {
+    window.localStorage.setItem(LOCAL_PHONE_ACCOUNTS_KEY, JSON.stringify(map));
+  } catch {
+    // Ignore storage quota issues
+  }
+}
 
 const STARTER_FREE_IDS = new Set<string>([
   ...OUTFITS.filter((o) => o.price === 0 && !o.unlockHintAr).map((o) => o.id),
@@ -290,6 +347,7 @@ export const FirebaseAuthProvider: React.FC<{ children: React.ReactNode }> = ({ 
   const [user, setUser] = useState<User | null>(null);
   const [isOfflineSession, setIsOfflineSession] = useState<boolean>(false);
   const [phoneToken, setPhoneToken] = useState<string | null>(null);
+  const [localPhoneKey, setLocalPhoneKey] = useState<string | null>(null);
   const [phoneAccountLabel, setPhoneAccountLabel] = useState<string>('');
   const [authLoading, setAuthLoading] = useState<boolean>(() => !isFileOrElectronRuntime());
   const [profile, setProfile] = useState<UserProfileDoc | null>(null);
@@ -303,6 +361,8 @@ export const FirebaseAuthProvider: React.FC<{ children: React.ReactNode }> = ({ 
   const phoneConfirmationRef = useRef<ConfirmationResult | null>(null);
   const phoneTokenRef = useRef<string | null>(null);
   phoneTokenRef.current = phoneToken;
+  const localPhoneKeyRef = useRef<string | null>(null);
+  localPhoneKeyRef.current = localPhoneKey;
 
   const enterOfflineMode = useCallback((initialName?: string, markConfirmed = false) => {
     setAuthError(null);
@@ -317,6 +377,7 @@ export const FirebaseAuthProvider: React.FC<{ children: React.ReactNode }> = ({ 
     saveOfflineProfile(nextProfile);
     setUser(null);
     setPhoneToken(null);
+    setLocalPhoneKey(null);
     setPhoneAccountLabel('');
     setIsOfflineSession(true);
     setAuthLoading(false);
@@ -346,9 +407,10 @@ export const FirebaseAuthProvider: React.FC<{ children: React.ReactNode }> = ({ 
       if (nextUser) {
         setIsOfflineSession(false);
         setPhoneToken(null);
+        setLocalPhoneKey(null);
         setPhoneAccountLabel('');
       } else {
-        setProfile((prev) => (isOfflineSession || phoneTokenRef.current ? prev : null));
+        setProfile((prev) => (isOfflineSession || phoneTokenRef.current || localPhoneKeyRef.current ? prev : null));
         setProfileLoading(false);
       }
     });
@@ -359,7 +421,7 @@ export const FirebaseAuthProvider: React.FC<{ children: React.ReactNode }> = ({ 
   }, [isOfflineSession]);
 
   useEffect(() => {
-    if (!user || isOfflineSession || phoneToken) return;
+    if (!user || isOfflineSession || phoneToken || localPhoneKey) return;
     let cancelled = false;
     setProfileLoading(true);
     const userPath = `users/${user.uid}`;
@@ -489,9 +551,70 @@ export const FirebaseAuthProvider: React.FC<{ children: React.ReactNode }> = ({ 
     return merged;
   }, [dbOwnedIds]);
 
+  const myPlayerId = useMemo(() => {
+    const uid = user?.uid || profile?.uid || '';
+    return uid ? derivePlayerIdFromUid(uid) : '';
+  }, [user?.uid, profile?.uid]);
+
+  useEffect(() => {
+    if (!user || isOfflineSession || !profile || profile.uid !== user.uid || !myPlayerId) return;
+    let cancelled = false;
+    const dirPath = `playerDirectory/${myPlayerId}`;
+    const dirRef = doc(db, 'playerDirectory', myPlayerId);
+    const syncDirectory = async () => {
+      try {
+        const snap = await getDocFromServer(dirRef);
+        if (cancelled) return;
+        const cleanName = sanitizeDisplayName(profile.playerName);
+        const cleanAvatarId = sanitizeAvatarId(profile.avatarId);
+        if (!snap.exists()) {
+          await setDoc(dirRef, {
+            playerCode: myPlayerId,
+            uid: user.uid,
+            playerName: cleanName,
+            avatarId: cleanAvatarId,
+            updatedAt: serverTimestamp(),
+          });
+        } else {
+          const data = snap.data();
+          if (data.uid === user.uid && (data.playerName !== cleanName || data.avatarId !== cleanAvatarId)) {
+            await updateDoc(dirRef, {
+              playerName: cleanName,
+              avatarId: cleanAvatarId,
+              updatedAt: serverTimestamp(),
+            });
+          }
+        }
+      } catch (err) {
+        if (!cancelled) {
+          console.warn('PlayerDirectory sync warning:', dirPath, err);
+        }
+      }
+    };
+    void syncDirectory();
+    return () => {
+      cancelled = true;
+    };
+  }, [user, isOfflineSession, profile, myPlayerId]);
+
   const clearAuthError = useCallback(() => {
     setAuthError(null);
   }, []);
+
+  const saveLocalPhoneSession = useCallback(
+    (phoneKey: string, nextProfile: UserProfileDoc, nextOwned: Set<string>, passwordDigest?: string) => {
+      const accounts = loadLocalPhoneAccounts();
+      const prevRecord = accounts[phoneKey];
+      accounts[phoneKey] = {
+        phone: phoneKey,
+        passwordDigest: passwordDigest !== undefined ? passwordDigest : prevRecord?.passwordDigest || '',
+        profile: nextProfile,
+        ownedIds: Array.from(nextOwned),
+      };
+      saveLocalPhoneAccounts(accounts);
+    },
+    [],
+  );
 
   const registerWithPhoneDirect = useCallback(
     async (name: string, phoneE164: string, password: string): Promise<boolean> => {
@@ -502,16 +625,41 @@ export const FirebaseAuthProvider: React.FC<{ children: React.ReactNode }> = ({ 
         setAuthError('يرجى إدخال الاسم في الساحة (حرفين على الأقل).');
         return false;
       }
-      if (!/^\+[1-9]\d{7,14}$/.test(cleanPhone)) {
+      if (!/^\+[1-9]\d{6,15}$/.test(cleanPhone)) {
         setAuthError('يرجى إدخال رقم تليفون صحيح مع رمز الدولة (مثال: +201012345678).');
         return false;
       }
+
+      if (isPureLocalFileRuntime()) {
+        const accounts = loadLocalPhoneAccounts();
+        const existing = accounts[cleanPhone];
+        const digest = await digestLocalPassword(password.trim(), cleanPhone);
+        const nextProfile: UserProfileDoc = existing
+          ? {
+              ...existing.profile,
+              playerName: cleanName,
+              nameConfirmed: true,
+            }
+          : {
+              ...createDefaultOfflineProfile(cleanName, true),
+              uid: `local_phone_${cleanPhone.replace(/\D/g, '')}`,
+            };
+        const nextOwned = new Set<string>(existing?.ownedIds || []);
+        saveLocalPhoneSession(cleanPhone, nextProfile, nextOwned, digest || existing?.passwordDigest || '');
+        setUser(null);
+        setPhoneToken(null);
+        setIsOfflineSession(false);
+        setLocalPhoneKey(cleanPhone);
+        setPhoneAccountLabel(cleanPhone);
+        setProfile(nextProfile);
+        setDbOwnedIds(nextOwned);
+        setProfileLoading(false);
+        setAuthLoading(false);
+        return true;
+      }
+
       if (password.length < 6) {
         setAuthError('كلمة المرور يجب أن تكون 6 أحرف أو أرقام على الأقل.');
-        return false;
-      }
-      if (isFileOrElectronRuntime() && !window.location.host) {
-        setAuthError('التشغيل من ملف محلي بدون سيرفر — اضغط على زر وضع الأوفلاين بالأسفل للعب ضد البوتات.');
         return false;
       }
       try {
@@ -532,6 +680,7 @@ export const FirebaseAuthProvider: React.FC<{ children: React.ReactNode }> = ({ 
           return false;
         }
         setUser(null);
+        setLocalPhoneKey(null);
         setIsOfflineSession(false);
         setPhoneToken(data.token);
         setPhoneAccountLabel(data.phone || cleanPhone);
@@ -545,23 +694,51 @@ export const FirebaseAuthProvider: React.FC<{ children: React.ReactNode }> = ({ 
         return false;
       }
     },
-    [],
+    [saveLocalPhoneSession],
   );
 
   const loginWithPhoneDirect = useCallback(
     async (phoneE164: string, password: string): Promise<boolean> => {
       setAuthError(null);
       const cleanPhone = phoneE164.replace(/[\s()-]/g, '').trim();
-      if (!/^\+[1-9]\d{7,14}$/.test(cleanPhone)) {
+      if (!/^\+[1-9]\d{6,15}$/.test(cleanPhone)) {
         setAuthError('يرجى إدخال رقم تليفون صحيح مع رمز الدولة.');
         return false;
       }
+
+      if (isPureLocalFileRuntime()) {
+        const accounts = loadLocalPhoneAccounts();
+        const existing = accounts[cleanPhone];
+        if (!existing) {
+          setAuthError('لا يوجد حساب محفوظ محلياً بهذا الرقم. اختر «حساب جديد بالهاتف» وأدخل اسمك للدخول مباشرة.');
+          return false;
+        }
+        if (existing.passwordDigest) {
+          if (!password) {
+            setAuthError('يرجى إدخال كلمة المرور الخاصة بهذا الحساب.');
+            return false;
+          }
+          const digest = await digestLocalPassword(password.trim(), cleanPhone);
+          if (digest !== existing.passwordDigest) {
+            setAuthError('كلمة المرور غير صحيحة لهذا الرقم.');
+            return false;
+          }
+        }
+        const nextOwned = new Set<string>(existing.ownedIds || []);
+        setUser(null);
+        setPhoneToken(null);
+        setIsOfflineSession(false);
+        setLocalPhoneKey(cleanPhone);
+        setPhoneAccountLabel(cleanPhone);
+        setProfile(existing.profile);
+        setDbOwnedIds(nextOwned);
+        setProfileLoading(false);
+        setAuthLoading(false);
+        return true;
+      }
+
       if (!password) {
         setAuthError('يرجى إدخال كلمة المرور.');
-        return false;
-      }
-      if (isFileOrElectronRuntime() && !window.location.host) {
-        setAuthError('التشغيل من ملف محلي بدون سيرفر — اضغط على زر وضع الأوفلاين بالأسفل للعب ضد البوتات.');
         return false;
       }
       try {
@@ -582,6 +759,7 @@ export const FirebaseAuthProvider: React.FC<{ children: React.ReactNode }> = ({ 
           return false;
         }
         setUser(null);
+        setLocalPhoneKey(null);
         setIsOfflineSession(false);
         setPhoneToken(data.token);
         setPhoneAccountLabel(data.phone || cleanPhone);
@@ -727,35 +905,69 @@ export const FirebaseAuthProvider: React.FC<{ children: React.ReactNode }> = ({ 
     }
   }, [resetPhoneOtp]);
 
+  const signInWithOAuthProtected = useCallback(
+    async (providerLabel: string, popupRunner: () => Promise<unknown>) => {
+      setAuthError(null);
+      if (isPureLocalFileRuntime()) {
+        setAuthError(
+          `تسجيل ${providerLabel} غير متاح في الوضع المحلي (file://)، استخدم تسجيل الهاتف أو زر الأوفلاين.`,
+        );
+        return;
+      }
+
+      const timeoutMs = 4000;
+      let timerId = 0;
+      const inElectron = isFileOrElectronRuntime();
+      try {
+        if (inElectron) {
+          await Promise.race([
+            popupRunner(),
+            new Promise<never>((_, reject) => {
+              timerId = window.setTimeout(() => {
+                reject(new Error('local-oauth-timeout'));
+              }, timeoutMs);
+            }),
+          ]);
+        } else {
+          await popupRunner();
+        }
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : String(err);
+        if (msg.includes('local-oauth-timeout') || inElectron || msg.includes('unauthorized-domain')) {
+          setAuthError(
+            `تسجيل ${providerLabel} غير متاح في الوضع المحلي، استخدم تسجيل الهاتف أو زر الأوفلاين.`,
+          );
+        } else {
+          setAuthError(mapAuthErrorToArabic(err, providerLabel));
+        }
+      } finally {
+        if (timerId) window.clearTimeout(timerId);
+      }
+    },
+    [],
+  );
+
   const signInWithGoogle = useCallback(async () => {
-    setAuthError(null);
-    try {
-      await signInWithPopup(auth, googleProvider);
-    } catch (err) {
-      setAuthError(mapAuthErrorToArabic(err, 'Google / Gmail'));
-    }
-  }, []);
+    await signInWithOAuthProtected('Google / Gmail', () => signInWithPopup(auth, googleProvider));
+  }, [signInWithOAuthProtected]);
 
   const signInWithFacebook = useCallback(async () => {
-    setAuthError(null);
-    try {
-      await signInWithPopup(auth, facebookProvider);
-    } catch (err) {
-      setAuthError(mapAuthErrorToArabic(err, 'Facebook'));
-    }
-  }, []);
+    await signInWithOAuthProtected('Facebook', () => signInWithPopup(auth, facebookProvider));
+  }, [signInWithOAuthProtected]);
 
   const signInWithTikTok = useCallback(async () => {
-    setAuthError(null);
-    try {
-      await signInWithPopup(auth, tiktokProvider);
-    } catch (err) {
-      setAuthError(mapAuthErrorToArabic(err, 'TikTok'));
-    }
-  }, []);
+    await signInWithOAuthProtected('TikTok', () => signInWithPopup(auth, tiktokProvider));
+  }, [signInWithOAuthProtected]);
 
   const logout = useCallback(async () => {
     resetPhoneOtp();
+    if (localPhoneKey) {
+      setLocalPhoneKey(null);
+      setPhoneAccountLabel('');
+      setProfile(null);
+      setDbOwnedIds(new Set());
+      return;
+    }
     if (phoneToken) {
       setPhoneToken(null);
       setPhoneAccountLabel('');
@@ -769,7 +981,7 @@ export const FirebaseAuthProvider: React.FC<{ children: React.ReactNode }> = ({ 
       return;
     }
     await signOut(auth).catch(() => {});
-  }, [isOfflineSession, phoneToken, resetPhoneOtp]);
+  }, [isOfflineSession, localPhoneKey, phoneToken, resetPhoneOtp]);
 
   const updateIdentity = useCallback(
     async (
@@ -781,6 +993,22 @@ export const FirebaseAuthProvider: React.FC<{ children: React.ReactNode }> = ({ 
       const cleanName = sanitizeDisplayName(name);
       const cleanAvatarId = sanitizeAvatarId(avatarId);
       const cleanCustomData = sanitizeCustomAvatar(customAvatarData);
+
+      if (localPhoneKey) {
+        setProfile((prev) => {
+          const base = prev || createDefaultOfflineProfile(cleanName, markConfirmed);
+          const next: UserProfileDoc = {
+            ...base,
+            playerName: cleanName,
+            nameConfirmed: markConfirmed,
+            avatarId: cleanAvatarId,
+            customAvatarData: cleanCustomData,
+          };
+          saveLocalPhoneSession(localPhoneKey, next, dbOwnedIds);
+          return next;
+        });
+        return;
+      }
 
       if (phoneToken) {
         try {
@@ -836,7 +1064,7 @@ export const FirebaseAuthProvider: React.FC<{ children: React.ReactNode }> = ({ 
         handleFirestoreError(err, OperationType.UPDATE, path);
       }
     },
-    [user, isOfflineSession, phoneToken],
+    [user, isOfflineSession, phoneToken, localPhoneKey, dbOwnedIds, saveLocalPhoneSession],
   );
 
   const updatePlayerName = useCallback(
@@ -853,6 +1081,16 @@ export const FirebaseAuthProvider: React.FC<{ children: React.ReactNode }> = ({ 
 
   const equipCosmetic = useCallback(
     async (field: EquippedSlotField, itemId: string) => {
+      if (localPhoneKey) {
+        setProfile((prev) => {
+          if (!prev) return prev;
+          const next = { ...prev, [field]: itemId };
+          saveLocalPhoneSession(localPhoneKey, next, dbOwnedIds);
+          return next;
+        });
+        return;
+      }
+
       if (phoneToken) {
         try {
           const res = await fetch('/api/auth/phone/equip', {
@@ -892,13 +1130,22 @@ export const FirebaseAuthProvider: React.FC<{ children: React.ReactNode }> = ({ 
         handleFirestoreError(err, OperationType.UPDATE, path);
       }
     },
-    [user, isOfflineSession, phoneToken],
+    [user, isOfflineSession, phoneToken, localPhoneKey, dbOwnedIds, saveLocalPhoneSession],
   );
 
   const spendCoins = useCallback(
     async (amount: number): Promise<boolean> => {
       if (!profile || amount <= 0) return false;
       if (profile.coins < amount) return false;
+      if (localPhoneKey) {
+        const next: UserProfileDoc = {
+          ...profile,
+          coins: profile.coins - amount,
+        };
+        setProfile(next);
+        saveLocalPhoneSession(localPhoneKey, next, dbOwnedIds);
+        return true;
+      }
       if (phoneToken) {
         try {
           const res = await fetch('/api/auth/phone/spend', {
@@ -937,7 +1184,7 @@ export const FirebaseAuthProvider: React.FC<{ children: React.ReactNode }> = ({ 
         handleFirestoreError(err, OperationType.UPDATE, path);
       }
     },
-    [user, profile, isOfflineSession, phoneToken],
+    [user, profile, isOfflineSession, phoneToken, localPhoneKey, dbOwnedIds, saveLocalPhoneSession],
   );
 
   const purchaseItem = useCallback(
@@ -950,6 +1197,21 @@ export const FirebaseAuthProvider: React.FC<{ children: React.ReactNode }> = ({ 
       if (!profile) return false;
       if (ownedIds.has(itemId)) {
         await equipCosmetic(equipField, itemId);
+        return true;
+      }
+
+      if (localPhoneKey) {
+        if (price > 0 && profile.coins < price) return false;
+        const nextOwned = new Set(dbOwnedIds);
+        nextOwned.add(itemId);
+        setDbOwnedIds(nextOwned);
+        const nextProfile: UserProfileDoc = {
+          ...profile,
+          coins: price > 0 ? profile.coins - price : profile.coins,
+          [equipField]: itemId,
+        };
+        setProfile(nextProfile);
+        saveLocalPhoneSession(localPhoneKey, nextProfile, nextOwned);
         return true;
       }
 
@@ -1026,12 +1288,29 @@ export const FirebaseAuthProvider: React.FC<{ children: React.ReactNode }> = ({ 
         handleFirestoreError(err, OperationType.WRITE, userPath);
       }
     },
-    [user, profile, ownedIds, dbOwnedIds, isOfflineSession, phoneToken, equipCosmetic],
+    [
+      user,
+      profile,
+      ownedIds,
+      dbOwnedIds,
+      isOfflineSession,
+      phoneToken,
+      localPhoneKey,
+      saveLocalPhoneSession,
+      equipCosmetic,
+    ],
   );
 
   const unlockItemInInventory = useCallback(
     async (itemType: InventoryItemType, itemId: string) => {
       if (ownedIds.has(itemId)) return;
+      if (localPhoneKey && profile) {
+        const nextOwned = new Set(dbOwnedIds);
+        nextOwned.add(itemId);
+        setDbOwnedIds(nextOwned);
+        saveLocalPhoneSession(localPhoneKey, profile, nextOwned);
+        return;
+      }
       if (phoneToken) {
         try {
           const res = await fetch('/api/auth/phone/unlock', {
@@ -1070,7 +1349,7 @@ export const FirebaseAuthProvider: React.FC<{ children: React.ReactNode }> = ({ 
         handleFirestoreError(err, OperationType.CREATE, invPath);
       }
     },
-    [user, ownedIds, dbOwnedIds, isOfflineSession, phoneToken],
+    [user, profile, ownedIds, dbOwnedIds, isOfflineSession, phoneToken, localPhoneKey, saveLocalPhoneSession],
   );
 
   const grantMatchRewards = useCallback(
@@ -1089,6 +1368,24 @@ export const FirebaseAuthProvider: React.FC<{ children: React.ReactNode }> = ({ 
       const aDelta = Math.max(0, Math.min(200, Math.round(deltas.assistsDelta || 0)));
       const wDelta = Math.max(0, Math.min(1, Math.round(deltas.winsDelta)));
       const mDelta = Math.max(0, Math.min(1, Math.round(deltas.matchesDelta)));
+
+      if (localPhoneKey) {
+        setProfile((prev) => {
+          if (!prev) return prev;
+          const next: UserProfileDoc = {
+            ...prev,
+            coins: Math.min(10000000, prev.coins + cDelta),
+            xp: Math.min(10000000, prev.xp + xDelta),
+            kills: Math.min(1000000, prev.kills + kDelta),
+            assists: Math.min(1000000, prev.assists + aDelta),
+            wins: Math.min(1000000, prev.wins + wDelta),
+            matches: Math.min(1000000, prev.matches + mDelta),
+          };
+          saveLocalPhoneSession(localPhoneKey, next, dbOwnedIds);
+          return next;
+        });
+        return;
+      }
 
       if (phoneToken) {
         try {
@@ -1150,7 +1447,7 @@ export const FirebaseAuthProvider: React.FC<{ children: React.ReactNode }> = ({ 
         handleFirestoreError(err, OperationType.UPDATE, path);
       }
     },
-    [user, profile, isOfflineSession, phoneToken],
+    [user, profile, isOfflineSession, phoneToken, localPhoneKey, dbOwnedIds, saveLocalPhoneSession],
   );
 
   return (
@@ -1158,8 +1455,10 @@ export const FirebaseAuthProvider: React.FC<{ children: React.ReactNode }> = ({ 
       value={{
         user,
         isOfflineSession,
-        isPhoneSession: Boolean(phoneToken),
+        isPhoneSession: Boolean(phoneToken || localPhoneKey),
+        phoneToken,
         phoneAccountLabel,
+        myPlayerId,
         authLoading,
         profile,
         profileLoading,

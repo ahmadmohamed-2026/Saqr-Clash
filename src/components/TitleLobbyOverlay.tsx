@@ -9,6 +9,7 @@ import {
   Coins,
   Copy,
   Crosshair,
+  DoorOpen,
   Edit3,
   Gamepad2,
   Globe,
@@ -23,6 +24,7 @@ import {
   Target,
   Trash2,
   Trophy,
+  UserPlus,
   Users,
   Volume2,
   VolumeX,
@@ -43,6 +45,7 @@ import {
   TEAM_COLORS,
 } from '../shared/gameTypes';
 import { ANIMAL_AVATARS, DEFAULT_AVATAR_ID } from '../shared/avatars';
+import { FriendEntry, RoomInviteEntry } from '../shared/playerId';
 import {
   PlayerProgressionState,
   formatMissionProgress,
@@ -51,8 +54,10 @@ import {
   getRankInfo,
 } from '../game/missions';
 import { useFirebaseAuth } from '../contexts/FirebaseAuthContext';
+import { useFriends } from '../contexts/FriendsContext';
 import { AvatarBadge } from './AvatarBadge';
 import { compressAvatarFile } from './AuthGateModal';
+import { FriendsTab } from './FriendsTab';
 import { GlobalLeaderboard } from './GlobalLeaderboard';
 import { PWAInstallButton } from './PWAInstallButton';
 import { PreviewGearState, ShopAndLockerTab } from './ShopAndLockerTab';
@@ -77,7 +82,7 @@ interface TitleLobbyOverlayProps {
   claimToast: string | null;
   roomInput: string;
   onRoomInputChange: (code: string) => void;
-  onJoinRoom: (code: string) => void;
+  onJoinRoom: (code: string, overrideMode?: MatchMode) => void;
   roomState: RoomStatePayload | null;
   publicRooms: PublicRoomSummary[];
   onRefreshRooms: () => void;
@@ -108,7 +113,7 @@ interface TitleLobbyOverlayProps {
   onRefreshLeaderboard: () => void;
 }
 
-type DockTab = 'stages' | 'shop' | 'missions' | 'leaderboard' | 'squad' | 'settings';
+type DockTab = 'stages' | 'friends' | 'shop' | 'missions' | 'leaderboard' | 'squad' | 'settings';
 
 const STAGE_ORDER: MatchMode[] = ['tdm', 'quad_squad', 'duel_1v1', 'br_classic', 'br_100', 'custom_room'];
 
@@ -176,10 +181,19 @@ export const TitleLobbyOverlay: React.FC<TitleLobbyOverlayProps> = ({
   onRefreshLeaderboard,
 }) => {
   const { profile, logout, updateIdentity } = useFirebaseAuth();
+  const {
+    myPlayerId,
+    friends,
+    incomingRequests,
+    incomingInvites,
+    sendRoomInvite,
+    respondToRoomInvite,
+  } = useFriends();
   const [dockTab, setDockTab] = useState<DockTab>('stages');
   const [collapsed, setCollapsed] = useState(false);
   const [copied, setCopied] = useState(false);
   const [copiedCode, setCopiedCode] = useState(false);
+  const [copiedPlayerId, setCopiedPlayerId] = useState(false);
   const [joinCodeDraft, setJoinCodeDraft] = useState('');
 
   // Inline Identity Editor Modal ("تعديل الاسم والصورة")
@@ -305,6 +319,34 @@ export const TitleLobbyOverlay: React.FC<TitleLobbyOverlayProps> = ({
     setTimeout(() => setCopied(false), 1800);
   };
 
+  const copyMyPlayerId = () => {
+    if (!myPlayerId) return;
+    navigator.clipboard?.writeText(myPlayerId).catch(() => {});
+    setCopiedPlayerId(true);
+    setTimeout(() => setCopiedPlayerId(false), 1800);
+  };
+
+  const handleInviteFriendToPrivateRoom = async (friend: FriendEntry) => {
+    const currentCode = roomState?.roomCode || roomInput || 'SAHA-1';
+    let targetCode = currentCode;
+    let targetMode: MatchMode = activeMode;
+    if (currentCode === 'SAHA-1') {
+      targetCode = `PRIV-${Math.floor(1000 + Math.random() * 9000)}`;
+      targetMode = 'custom_room';
+      onJoinRoom(targetCode, 'custom_room');
+    }
+    const res = await sendRoomInvite(friend, targetCode, targetMode);
+    onShopNotify(res.message);
+  };
+
+  const handleAcceptRoomInvite = async (invite: RoomInviteEntry) => {
+    await respondToRoomInvite(invite.id, 'accepted');
+    onJoinRoom(invite.roomCode, invite.mode);
+    onShopNotify(`تم الدخول إلى غرفة ${invite.fromName} الخاصة: ${invite.roomCode}`);
+  };
+
+  const friendsBadgeCount = incomingRequests.length + incomingInvites.length;
+
   return (
     <div className="pointer-events-none fixed inset-0 z-10 flex flex-col justify-between p-2.5 sm:p-5">
       {/* Top Row: Brand & Controls (Top-Right in RTL) + Name, Avatar & Level (Pinned Top-Left in RTL) */}
@@ -391,6 +433,25 @@ export const TitleLobbyOverlay: React.FC<TitleLobbyOverlayProps> = ({
                 </div>
               </button>
 
+              {myPlayerId && (
+                <>
+                  <span className="text-white/15">|</span>
+                  <button
+                    type="button"
+                    onClick={copyMyPlayerId}
+                    title="نسخ معرف اللاعب الخاص بك"
+                    className="flex items-center gap-1 px-2 py-1 rounded bg-white/6 hover:bg-amber-500/20 border border-white/10 text-[11px] font-mono-num font-bold text-amber-300 transition-colors cursor-pointer"
+                  >
+                    <span>{copiedPlayerId ? 'نُسخ!' : myPlayerId}</span>
+                    {copiedPlayerId ? (
+                      <Check className="w-3 h-3 text-emerald-400" />
+                    ) : (
+                      <Copy className="w-3 h-3 text-slate-400" />
+                    )}
+                  </button>
+                </>
+              )}
+
               <span className="text-white/15">|</span>
 
               <button
@@ -434,6 +495,47 @@ export const TitleLobbyOverlay: React.FC<TitleLobbyOverlayProps> = ({
       {claimToast && (
         <div className="fixed top-20 left-1/2 -translate-x-1/2 bg-[#0c1015]/95 border border-emerald-400/60 text-emerald-300 px-4 py-2 rounded-lg text-xs font-bold shadow-xl z-20">
           {claimToast}
+        </div>
+      )}
+
+      {/* Real-time Incoming Private Room Invite Banner */}
+      {incomingInvites.length > 0 && (
+        <div className="pointer-events-auto fixed top-28 left-1/2 -translate-x-1/2 z-30 w-[min(480px,92vw)] bg-[#0f1620]/96 border border-emerald-400/60 rounded-2xl p-3 shadow-2xl flex items-center justify-between gap-3">
+          <div className="flex items-center gap-2.5 min-w-0">
+            <AvatarBadge
+              avatarId={incomingInvites[0].fromAvatarId}
+              name={incomingInvites[0].fromName}
+              size="sm"
+            />
+            <div className="min-w-0">
+              <div className="text-xs font-black text-white flex items-center gap-1.5">
+                <DoorOpen className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
+                <span className="truncate">{incomingInvites[0].fromName} يدعوك لغرفته الخاصة</span>
+              </div>
+              <div className="text-[11px] text-slate-300 truncate mt-0.5">
+                غرفة <span className="font-mono-num font-bold text-amber-300">{incomingInvites[0].roomCode}</span> ·{' '}
+                {MODE_CONFIGS[incomingInvites[0].mode]?.shortAr || 'روم الأصدقاء'}
+              </div>
+            </div>
+          </div>
+
+          <div className="flex items-center gap-1.5 shrink-0">
+            <button
+              type="button"
+              onClick={() => void handleAcceptRoomInvite(incomingInvites[0])}
+              className="px-3 py-1.5 text-xs font-extrabold bg-emerald-500 hover:bg-emerald-400 text-slate-950 rounded-lg transition-colors cursor-pointer whitespace-nowrap"
+            >
+              قبول ودخول
+            </button>
+            <button
+              type="button"
+              onClick={() => void respondToRoomInvite(incomingInvites[0].id, 'declined')}
+              className="p-1.5 bg-white/8 hover:bg-rose-500/25 text-slate-300 hover:text-rose-200 rounded-lg transition-colors cursor-pointer"
+              title="رفض"
+            >
+              <X className="w-4 h-4" />
+            </button>
+          </div>
         </div>
       )}
 
@@ -584,6 +686,24 @@ export const TitleLobbyOverlay: React.FC<TitleLobbyOverlayProps> = ({
               >
                 <Gamepad2 className="w-3.5 h-3.5" />
                 <span>المراحل (6)</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => switchDockTab('friends')}
+                className={`flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded-md transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
+                  dockTab === 'friends'
+                    ? 'bg-amber-500 text-slate-950'
+                    : 'bg-white/5 text-slate-300 hover:bg-white/10'
+                }`}
+              >
+                <UserPlus className="w-3.5 h-3.5" />
+                <span>الأصدقاء ({friends.length})</span>
+                {friendsBadgeCount > 0 && (
+                  <span className="font-mono-num px-1.5 py-0.5 text-[10px] font-bold rounded bg-emerald-500 text-slate-950 leading-none">
+                    {friendsBadgeCount}
+                  </span>
+                )}
               </button>
 
               <button
@@ -1028,7 +1148,17 @@ export const TitleLobbyOverlay: React.FC<TitleLobbyOverlayProps> = ({
             </div>
           )}
 
-          {/* Tab 2: Store & Locker */}
+          {/* Tab 2: Friends List & Private Room Invites */}
+          {dockTab === 'friends' && (
+            <FriendsTab
+              currentRoomCode={roomState?.roomCode || roomInput || 'SAHA-1'}
+              currentMode={activeMode}
+              onInviteFriendToPrivateRoom={handleInviteFriendToPrivateRoom}
+              onAcceptRoomInvite={handleAcceptRoomInvite}
+            />
+          )}
+
+          {/* Tab 3: Store & Locker */}
           {dockTab === 'shop' && (
             <ShopAndLockerTab
               previewGear={previewGear}

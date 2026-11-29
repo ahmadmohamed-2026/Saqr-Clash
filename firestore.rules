@@ -38,8 +38,20 @@ service cloud.firestore {
       return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
     }
 
+    function isValidFriendshipId(id) {
+      return id is string && id.size() >= 3 && id.size() <= 260 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
     function isValidItemKey(id) {
       return id is string && id.size() >= 1 && id.size() <= 64 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function isValidPlayerCode(code) {
+      return code is string && code.size() == 9 && code.matches('^SH-[A-Z0-9]{6}$');
+    }
+
+    function isValidRoomCode(code) {
+      return code is string && code.size() >= 2 && code.size() <= 16 && code.matches('^[A-Z0-9\\-]+$');
     }
 
     function isValidAvatarData(val) {
@@ -150,6 +162,207 @@ service cloud.firestore {
       && data.itemId == itemId
       && data.itemType in ['outfit', 'helmet', 'armor', 'skin']
       && data.acquiredAt is timestamp;
+    }
+
+    function isValidPlayerDirectory(data) {
+      return data.keys().hasAll(['playerCode', 'uid', 'playerName', 'avatarId', 'updatedAt'])
+      && data.keys().hasOnly(['playerCode', 'uid', 'playerName', 'avatarId', 'updatedAt'])
+      && isValidPlayerCode(data.playerCode)
+      && isValidId(data.uid)
+      && data.playerName is string
+      && data.playerName.size() >= 2
+      && data.playerName.size() <= 24
+      && isValidItemKey(data.avatarId)
+      && data.updatedAt is timestamp;
+    }
+
+    function isValidFriendship(data) {
+      return data.keys().hasAll([
+        'id',
+        'requesterUid',
+        'recipientUid',
+        'participants',
+        'requesterPlayerId',
+        'requesterName',
+        'requesterAvatarId',
+        'recipientPlayerId',
+        'recipientName',
+        'recipientAvatarId',
+        'status',
+        'createdAt',
+        'updatedAt'
+      ])
+      && data.keys().hasOnly([
+        'id',
+        'requesterUid',
+        'recipientUid',
+        'participants',
+        'requesterPlayerId',
+        'requesterName',
+        'requesterAvatarId',
+        'recipientPlayerId',
+        'recipientName',
+        'recipientAvatarId',
+        'status',
+        'createdAt',
+        'updatedAt'
+      ])
+      && isValidFriendshipId(data.id)
+      && isValidId(data.requesterUid)
+      && isValidId(data.recipientUid)
+      && data.requesterUid != data.recipientUid
+      && data.participants is list
+      && data.participants.size() == 2
+      && data.participants[0] is string
+      && data.participants[1] is string
+      && data.requesterUid in data.participants
+      && data.recipientUid in data.participants
+      && isValidPlayerCode(data.requesterPlayerId)
+      && data.requesterName is string
+      && data.requesterName.size() >= 2
+      && data.requesterName.size() <= 24
+      && isValidItemKey(data.requesterAvatarId)
+      && isValidPlayerCode(data.recipientPlayerId)
+      && data.recipientName is string
+      && data.recipientName.size() >= 2
+      && data.recipientName.size() <= 24
+      && isValidItemKey(data.recipientAvatarId)
+      && data.status in ['pending', 'accepted']
+      && data.createdAt is timestamp
+      && data.updatedAt is timestamp;
+    }
+
+    function isValidRoomInvite(data) {
+      return data.keys().hasAll([
+        'id',
+        'friendshipId',
+        'fromUid',
+        'fromPlayerId',
+        'fromName',
+        'fromAvatarId',
+        'toUid',
+        'roomCode',
+        'mode',
+        'status',
+        'createdAt',
+        'updatedAt'
+      ])
+      && data.keys().hasOnly([
+        'id',
+        'friendshipId',
+        'fromUid',
+        'fromPlayerId',
+        'fromName',
+        'fromAvatarId',
+        'toUid',
+        'roomCode',
+        'mode',
+        'status',
+        'createdAt',
+        'updatedAt'
+      ])
+      && isValidId(data.id)
+      && isValidFriendshipId(data.friendshipId)
+      && isValidId(data.fromUid)
+      && isValidPlayerCode(data.fromPlayerId)
+      && data.fromName is string
+      && data.fromName.size() >= 2
+      && data.fromName.size() <= 24
+      && isValidItemKey(data.fromAvatarId)
+      && isValidId(data.toUid)
+      && data.fromUid != data.toUid
+      && isValidRoomCode(data.roomCode)
+      && data.mode in ['tdm', 'quad_squad', 'duel_1v1', 'br_classic', 'br_100', 'custom_room']
+      && data.status in ['pending', 'accepted', 'declined']
+      && data.createdAt is timestamp
+      && data.updatedAt is timestamp;
+    }
+
+    // Non-PII Player ID directory: exact-ID get lookup only, zero list scraping
+    match /playerDirectory/{playerCode} {
+      allow get: if isAuthenticatedPlayer() && isValidPlayerCode(playerCode);
+      allow list: if false;
+
+      allow create: if isAuthenticatedPlayer()
+        && isValidPlayerCode(playerCode)
+        && isValidPlayerDirectory(incoming())
+        && incoming().playerCode == playerCode
+        && incoming().uid == request.auth.uid
+        && incoming().updatedAt == request.time
+        && exists(/databases/$(database)/documents/users/$(request.auth.uid));
+
+      allow update: if isAuthenticatedPlayer()
+        && isValidPlayerCode(playerCode)
+        && isValidPlayerDirectory(incoming())
+        && existing().uid == request.auth.uid
+        && incoming().uid == existing().uid
+        && incoming().playerCode == existing().playerCode
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly(['playerName', 'avatarId', 'updatedAt']);
+    }
+
+    // Participant-gated friendships and friend requests
+    match /friendships/{friendshipId} {
+      allow get: if isAuthenticatedPlayer()
+        && isValidFriendshipId(friendshipId)
+        && request.auth.uid in resource.data.participants;
+
+      allow list: if isAuthenticatedPlayer()
+        && request.auth.uid in resource.data.participants;
+
+      allow create: if isAuthenticatedPlayer()
+        && isValidFriendshipId(friendshipId)
+        && isValidFriendship(incoming())
+        && incoming().id == friendshipId
+        && incoming().requesterUid == request.auth.uid
+        && incoming().recipientUid != request.auth.uid
+        && incoming().status == 'pending'
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && exists(/databases/$(database)/documents/users/$(incoming().recipientUid));
+
+      allow update: if isAuthenticatedPlayer()
+        && isValidFriendshipId(friendshipId)
+        && isValidFriendship(incoming())
+        && incoming().id == existing().id
+        && incoming().requesterUid == existing().requesterUid
+        && incoming().recipientUid == existing().recipientUid
+        && incoming().requesterPlayerId == existing().requesterPlayerId
+        && incoming().recipientPlayerId == existing().recipientPlayerId
+        && incoming().participants == existing().participants
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          // Action 1: Recipient accepts a pending friend request
+          (
+            request.auth.uid == existing().recipientUid
+            && existing().status == 'pending'
+            && incoming().status == 'accepted'
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'status',
+              'recipientName',
+              'recipientAvatarId',
+              'updatedAt'
+            ])
+          )
+          ||
+          // Action 2: Either participant refreshes their public display name/avatar on the edge
+          (
+            request.auth.uid in existing().participants
+            && incoming().status == existing().status
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'requesterName',
+              'requesterAvatarId',
+              'recipientName',
+              'recipientAvatarId',
+              'updatedAt'
+            ])
+          )
+        );
+
+      allow delete: if isAuthenticatedPlayer()
+        && isValidFriendshipId(friendshipId)
+        && request.auth.uid in resource.data.participants;
     }
 
     match /users/{userId} {
@@ -273,6 +486,57 @@ service cloud.firestore {
           && existsAfter(/databases/$(database)/documents/users/$(userId))
           && isValidInventoryItem(incoming(), itemId)
           && incoming().acquiredAt == request.time;
+      }
+
+      // Subcollection 3: Friend-Only Private Room Invitations
+      match /invites/{inviteId} {
+        allow get: if isAuthenticatedPlayer()
+          && isValidId(userId)
+          && isValidId(inviteId)
+          && (isOwner(userId) || resource.data.fromUid == request.auth.uid);
+
+        allow list: if isAuthenticatedPlayer()
+          && isOwner(userId)
+          && resource.data.toUid == request.auth.uid;
+
+        allow create: if isAuthenticatedPlayer()
+          && isValidId(userId)
+          && isValidId(inviteId)
+          && userId != request.auth.uid
+          && isValidRoomInvite(incoming())
+          && incoming().id == inviteId
+          && incoming().fromUid == request.auth.uid
+          && incoming().toUid == userId
+          && incoming().status == 'pending'
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time
+          && exists(/databases/$(database)/documents/users/$(userId))
+          && get(/databases/$(database)/documents/friendships/$(incoming().friendshipId)).data.status == 'accepted'
+          && request.auth.uid in get(/databases/$(database)/documents/friendships/$(incoming().friendshipId)).data.participants
+          && userId in get(/databases/$(database)/documents/friendships/$(incoming().friendshipId)).data.participants;
+
+        allow update: if isAuthenticatedPlayer()
+          && isValidId(userId)
+          && isValidId(inviteId)
+          && isOwner(userId)
+          && isValidRoomInvite(incoming())
+          && incoming().id == existing().id
+          && incoming().friendshipId == existing().friendshipId
+          && incoming().fromUid == existing().fromUid
+          && incoming().toUid == existing().toUid
+          && incoming().fromPlayerId == existing().fromPlayerId
+          && incoming().roomCode == existing().roomCode
+          && incoming().mode == existing().mode
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && existing().status == 'pending'
+          && incoming().status in ['accepted', 'declined']
+          && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt']);
+
+        allow delete: if isAuthenticatedPlayer()
+          && isValidId(userId)
+          && isValidId(inviteId)
+          && (isOwner(userId) || resource.data.fromUid == request.auth.uid);
       }
     }
   }

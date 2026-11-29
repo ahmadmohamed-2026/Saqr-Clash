@@ -15,6 +15,7 @@ import {
   WifiOff,
 } from 'lucide-react';
 import { ANIMAL_AVATARS, DEFAULT_AVATAR_ID } from '../shared/avatars';
+import { isFileOrElectronRuntime } from '../shared/runtimeEnv';
 import { useFirebaseAuth } from '../contexts/FirebaseAuthContext';
 import { AvatarBadge } from './AvatarBadge';
 import battleActionBackdrop from '../assets/images/battle_action_backdrop_1795820516350.jpg';
@@ -99,6 +100,8 @@ export const AuthGateModal: React.FC = () => {
   const [submitting, setSubmitting] = useState(false);
   const [localError, setLocalError] = useState<string | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const isPureLocalFile =
+    typeof window !== 'undefined' && (window.location.protocol === 'file:' || !window.location.host);
 
   useEffect(() => {
     if (profile && !profile.nameConfirmed) {
@@ -167,9 +170,20 @@ export const AuthGateModal: React.FC = () => {
     const runOAuth = async (fn: () => Promise<void>) => {
       if (authBusy) return;
       setAuthBusy(true);
+      let safetyTimer = 0;
       try {
-        await fn();
+        if (isFileOrElectronRuntime()) {
+          await Promise.race([
+            fn(),
+            new Promise<void>((resolve) => {
+              safetyTimer = window.setTimeout(resolve, 4100);
+            }),
+          ]);
+        } else {
+          await fn();
+        }
       } finally {
+        if (safetyTimer) window.clearTimeout(safetyTimer);
         setAuthBusy(false);
       }
     };
@@ -226,8 +240,14 @@ export const AuthGateModal: React.FC = () => {
               className="w-full flex items-center justify-center gap-2.5 px-4 py-3 bg-white hover:bg-slate-100 disabled:opacity-50 text-slate-900 font-black text-xs sm:text-sm rounded-xl shadow-lg transition-colors cursor-pointer"
             >
               <span className="font-black text-red-500 text-base leading-none">G</span>
-              <span>تسجيل الدخول بحساب Gmail / Google</span>
+              <span>{authBusy ? 'جاري التنفيذ...' : 'تسجيل الدخول بحساب Gmail / Google'}</span>
             </button>
+
+            {authError && (
+              <div className="text-xs text-rose-300 bg-rose-500/12 border border-rose-500/35 rounded-lg px-3 py-2 text-center">
+                {authError}
+              </div>
+            )}
 
             <div className="flex items-center gap-2 text-[11px] text-slate-400">
               <div className="flex-1 h-[1px] bg-white/12" />
@@ -359,7 +379,7 @@ export const AuthGateModal: React.FC = () => {
 
                   <div>
                     <label className="block text-[11px] text-slate-300 font-semibold mb-1">
-                      كلمة المرور (لحماية حسابك)
+                      {isPureLocalFile ? 'كلمة المرور (اختيارية في الوضع المحلي)' : 'كلمة المرور (لحماية حسابك)'}
                     </label>
                     <div className="relative">
                       <KeyRound className="w-3.5 h-3.5 text-slate-400 absolute right-3 top-1/2 -translate-y-1/2 pointer-events-none" />
@@ -368,20 +388,14 @@ export const AuthGateModal: React.FC = () => {
                         dir="ltr"
                         value={phonePasswordInput}
                         onChange={(e) => setPhonePasswordInput(e.target.value)}
-                        minLength={6}
+                        minLength={isPureLocalFile ? undefined : 6}
                         maxLength={72}
-                        placeholder="6 أحرف أو أرقام على الأقل"
+                        placeholder={isPureLocalFile ? 'اختيارية في الوضع المحلي' : '6 أحرف أو أرقام على الأقل'}
                         className="w-full bg-white/7 border border-white/15 rounded-xl pr-9 pl-3 py-2 text-xs text-white focus:outline-none focus:border-amber-400 text-left"
-                        required
+                        required={!isPureLocalFile}
                       />
                     </div>
                   </div>
-
-                  {authError && (
-                    <div className="text-xs text-rose-300 bg-rose-500/12 border border-rose-500/35 rounded-lg px-3 py-2 text-center">
-                      {authError}
-                    </div>
-                  )}
 
                   <button
                     type="submit"
@@ -485,12 +499,6 @@ export const AuthGateModal: React.FC = () => {
                       />
                     </div>
                   </div>
-
-                  {authError && (
-                    <div className="text-xs text-rose-300 bg-rose-500/12 border border-rose-500/35 rounded-lg px-3 py-2 text-center">
-                      {authError}
-                    </div>
-                  )}
 
                   <button
                     type="submit"

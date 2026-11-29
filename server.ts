@@ -60,6 +60,11 @@ import {
   surfaceHeightAt,
 } from './src/shared/gameTypes.ts';
 import { VALID_AVATAR_IDS, isValidCustomAvatarData } from './src/shared/avatars.ts';
+import {
+  derivePlayerIdFromUid,
+  makeFriendshipDocId,
+  normalizePlayerIdInput,
+} from './src/shared/playerId.ts';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -68,7 +73,12 @@ const PORT = Number(process.env.PORT) || 3000;
 const DATA_DIR = path.resolve(__dirname, 'data');
 const LEADERBOARD_FILE = path.resolve(DATA_DIR, 'leaderboard.json');
 const PHONE_ACCOUNTS_FILE = path.resolve(DATA_DIR, 'phone_accounts.json');
-if (!LEADERBOARD_FILE.startsWith(DATA_DIR + path.sep) || !PHONE_ACCOUNTS_FILE.startsWith(DATA_DIR + path.sep)) {
+const SOCIAL_FILE = path.resolve(DATA_DIR, 'social.json');
+if (
+  !LEADERBOARD_FILE.startsWith(DATA_DIR + path.sep) ||
+  !PHONE_ACCOUNTS_FILE.startsWith(DATA_DIR + path.sep) ||
+  !SOCIAL_FILE.startsWith(DATA_DIR + path.sep)
+) {
   throw new Error('Data file path escaped data directory');
 }
 
@@ -103,7 +113,32 @@ interface StoredPhoneAccount {
 
 const phoneAccountsByPhone = new Map<string, StoredPhoneAccount>();
 const phoneAccountsByUid = new Map<string, StoredPhoneAccount>();
+const phoneAccountsByPlayerCode = new Map<string, StoredPhoneAccount>();
 const authRateMap = new Map<string, { count: number; resetAt: number }>();
+
+interface StoredSocialFriendship {
+  id: string;
+  requesterUid: string;
+  recipientUid: string;
+  status: 'pending' | 'accepted';
+  createdAt: number;
+  updatedAt: number;
+}
+
+interface StoredSocialInvite {
+  id: string;
+  friendshipId: string;
+  fromUid: string;
+  toUid: string;
+  roomCode: string;
+  mode: MatchMode;
+  status: 'pending' | 'accepted' | 'declined';
+  createdAt: number;
+  updatedAt: number;
+}
+
+const socialFriendships = new Map<string, StoredSocialFriendship>();
+const socialInvites = new Map<string, StoredSocialInvite>();
 
 function checkAuthRateLimit(ip: string): boolean {
   const now = Date.now();
@@ -202,6 +237,7 @@ function loadPhoneAccountsFromDisk() {
         const acc = item as StoredPhoneAccount;
         phoneAccountsByPhone.set(acc.phone, acc);
         phoneAccountsByUid.set(acc.uid, acc);
+        phoneAccountsByPlayerCode.set(derivePlayerIdFromUid(acc.uid), acc);
       }
     }
   } catch {
@@ -214,6 +250,55 @@ function savePhoneAccountsToDisk() {
     fs.mkdirSync(DATA_DIR, { recursive: true });
     const list = Array.from(phoneAccountsByUid.values());
     fs.writeFileSync(PHONE_ACCOUNTS_FILE, JSON.stringify(list, null, 2), 'utf8');
+  } catch {
+    // Non-fatal persistence error
+  }
+}
+
+function loadSocialFromDisk() {
+  try {
+    if (!fs.existsSync(SOCIAL_FILE)) return;
+    const raw = fs.readFileSync(SOCIAL_FILE, 'utf8');
+    const parsed = JSON.parse(raw) as {
+      friendships?: StoredSocialFriendship[];
+      invites?: StoredSocialInvite[];
+    };
+    if (Array.isArray(parsed?.friendships)) {
+      for (const f of parsed.friendships) {
+        if (f && typeof f.id === 'string' && typeof f.requesterUid === 'string' && typeof f.recipientUid === 'string') {
+          socialFriendships.set(f.id, f);
+        }
+      }
+    }
+    if (Array.isArray(parsed?.invites)) {
+      for (const inv of parsed.invites) {
+        if (inv && typeof inv.id === 'string' && typeof inv.toUid === 'string' && typeof inv.fromUid === 'string') {
+          socialInvites.set(inv.id, inv);
+        }
+      }
+    }
+  } catch {
+    // Start fresh if social file missing
+  }
+}
+
+function saveSocialToDisk() {
+  try {
+    fs.mkdirSync(DATA_DIR, { recursive: true });
+    const cutoff = Date.now() - 24 * 60 * 60 * 1000;
+    const invitesList = Array.from(socialInvites.values()).filter((i) => i.updatedAt >= cutoff);
+    fs.writeFileSync(
+      SOCIAL_FILE,
+      JSON.stringify(
+        {
+          friendships: Array.from(socialFriendships.values()),
+          invites: invitesList,
+        },
+        null,
+        2,
+      ),
+      'utf8',
+    );
   } catch {
     // Non-fatal persistence error
   }
@@ -2794,6 +2879,7 @@ function updateRoomTick(room: GameRoom, dt: number, now: number) {
 async function bootstrap() {
   loadLeaderboardFromDisk();
   loadPhoneAccountsFromDisk();
+  loadSocialFromDisk();
 
   const app = express();
   app.use(express.json({ limit: '128kb' }));
@@ -2888,6 +2974,7 @@ async function bootstrap() {
     };
     phoneAccountsByPhone.set(phone, account);
     phoneAccountsByUid.set(uid, account);
+    phoneAccountsByPlayerCode.set(derivePlayerIdFromUid(uid), account);
     savePhoneAccountsToDisk();
 
     res.status(201).json({
@@ -3091,6 +3178,207 @@ async function bootstrap() {
     res.json({ profile: toClientPhoneProfile(account) });
   });
 
+  app.get('/api/social/state', (req, res) => {
+    const account = getBearerPhoneAccount(req);
+    if (!account) {
+      res.status(401).json({ error: 'انتهت جلسة الدخول.' });
+      return;
+    }
+    const friendships = Array.from(socialFriendships.values())
+      .filter((f) => f.requesterUid === account.uid || f.recipientUid === account.uid)
+      .map((f) => {
+        const otherUid = f.requesterUid === account.uid ? f.recipientUid : f.requesterUid;
+        const otherAcc = phoneAccountsByUid.get(otherUid);
+        const friendPlayerId = derivePlayerIdFromUid(otherUid);
+        const direction =
+          f.status === 'accepted'
+            ? 'mutual'
+            : f.recipientUid === account.uid
+            ? 'incoming'
+            : 'outgoing';
+        return {
+          friendshipId: f.id,
+          friendUid: otherUid,
+          friendPlayerId,
+          friendName: otherAcc?.playerName || 'مقاتل',
+          friendAvatarId: otherAcc?.avatarId || 'falcon',
+          status: f.status,
+          direction,
+          updatedAtMs: f.updatedAt,
+        };
+      })
+      .sort((a, b) => b.updatedAtMs - a.updatedAtMs);
+
+    const incomingInvites = Array.from(socialInvites.values())
+      .filter((inv) => inv.toUid === account.uid && inv.status === 'pending')
+      .map((inv) => {
+        const fromAcc = phoneAccountsByUid.get(inv.fromUid);
+        return {
+          id: inv.id,
+          friendshipId: inv.friendshipId,
+          fromUid: inv.fromUid,
+          fromPlayerId: derivePlayerIdFromUid(inv.fromUid),
+          fromName: fromAcc?.playerName || 'صديق',
+          fromAvatarId: fromAcc?.avatarId || 'falcon',
+          toUid: inv.toUid,
+          roomCode: inv.roomCode,
+          mode: inv.mode,
+          status: inv.status,
+          createdAtMs: inv.createdAt,
+        };
+      })
+      .sort((a, b) => b.createdAtMs - a.createdAtMs);
+
+    res.json({
+      myPlayerId: derivePlayerIdFromUid(account.uid),
+      friendships,
+      incomingInvites,
+    });
+  });
+
+  app.post('/api/social/request', (req, res) => {
+    const account = getBearerPhoneAccount(req);
+    if (!account) {
+      res.status(401).json({ error: 'انتهت جلسة الدخول.' });
+      return;
+    }
+    const body = req.body as Record<string, unknown>;
+    const normalizedCode = normalizePlayerIdInput(typeof body?.playerId === 'string' ? body.playerId : '');
+    if (!normalizedCode) {
+      res.status(400).json({ error: 'معرف اللاعب غير صالح (مثال: SH-7K4M9P).' });
+      return;
+    }
+    const myCode = derivePlayerIdFromUid(account.uid);
+    if (normalizedCode === myCode) {
+      res.status(400).json({ error: 'لا يمكنك إضافة نفسك كصديق.' });
+      return;
+    }
+    const targetAcc = phoneAccountsByPlayerCode.get(normalizedCode);
+    if (!targetAcc) {
+      res.status(404).json({ error: 'لم يتم العثور على لاعب مسجل بالهاتف بهذا المعرف.' });
+      return;
+    }
+    const friendshipId = makeFriendshipDocId(account.uid, targetAcc.uid);
+    const existing = socialFriendships.get(friendshipId);
+    if (existing) {
+      if (existing.status === 'accepted') {
+        res.status(409).json({ error: 'هذا اللاعب موجود بالفعل في قائمة أصدقائك.' });
+        return;
+      }
+      if (existing.recipientUid === account.uid) {
+        existing.status = 'accepted';
+        existing.updatedAt = Date.now();
+        saveSocialToDisk();
+        res.json({ message: `تم قبول صداقة ${targetAcc.playerName}!` });
+        return;
+      }
+      res.status(409).json({ error: 'تم إرسال طلب الصداقة مسبقاً وهو بانتظار الموافقة.' });
+      return;
+    }
+    const now = Date.now();
+    socialFriendships.set(friendshipId, {
+      id: friendshipId,
+      requesterUid: account.uid,
+      recipientUid: targetAcc.uid,
+      status: 'pending',
+      createdAt: now,
+      updatedAt: now,
+    });
+    saveSocialToDisk();
+    res.status(201).json({ message: `تم إرسال طلب صداقة إلى ${targetAcc.playerName}` });
+  });
+
+  app.post('/api/social/respond', (req, res) => {
+    const account = getBearerPhoneAccount(req);
+    if (!account) {
+      res.status(401).json({ error: 'انتهت جلسة الدخول.' });
+      return;
+    }
+    const body = req.body as Record<string, unknown>;
+    const friendshipId = typeof body?.friendshipId === 'string' ? body.friendshipId : '';
+    const action = body?.action;
+    const friendship = socialFriendships.get(friendshipId);
+    if (!friendship || (friendship.requesterUid !== account.uid && friendship.recipientUid !== account.uid)) {
+      res.status(404).json({ error: 'طلب الصداقة غير موجود.' });
+      return;
+    }
+    if (action === 'accept') {
+      if (friendship.recipientUid !== account.uid || friendship.status !== 'pending') {
+        res.status(403).json({ error: 'غير مصرح بقبول هذا الطلب.' });
+        return;
+      }
+      friendship.status = 'accepted';
+      friendship.updatedAt = Date.now();
+      saveSocialToDisk();
+      res.json({ ok: true });
+      return;
+    }
+    if (action === 'remove') {
+      socialFriendships.delete(friendshipId);
+      saveSocialToDisk();
+      res.json({ ok: true });
+      return;
+    }
+    res.status(400).json({ error: 'إجراء غير صالح.' });
+  });
+
+  app.post('/api/social/invite', (req, res) => {
+    const account = getBearerPhoneAccount(req);
+    if (!account) {
+      res.status(401).json({ error: 'انتهت جلسة الدخول.' });
+      return;
+    }
+    const body = req.body as Record<string, unknown>;
+    const friendUid = typeof body?.friendUid === 'string' ? body.friendUid : '';
+    const roomCode = sanitizeRoomCode(body?.roomCode);
+    const mode = sanitizeMode(body?.mode);
+    const friendshipId = makeFriendshipDocId(account.uid, friendUid);
+    const friendship = socialFriendships.get(friendshipId);
+    if (!friendship || friendship.status !== 'accepted') {
+      res.status(403).json({ error: 'يجب أن يكون اللاعب صديقاً مقبولاً لدعوته.' });
+      return;
+    }
+    const now = Date.now();
+    const inviteId = `inv_${now}_${crypto.randomBytes(4).toString('hex')}`;
+    socialInvites.set(inviteId, {
+      id: inviteId,
+      friendshipId,
+      fromUid: account.uid,
+      toUid: friendUid,
+      roomCode,
+      mode,
+      status: 'pending',
+      createdAt: now,
+      updatedAt: now,
+    });
+    saveSocialToDisk();
+    res.status(201).json({ inviteId });
+  });
+
+  app.post('/api/social/invite/respond', (req, res) => {
+    const account = getBearerPhoneAccount(req);
+    if (!account) {
+      res.status(401).json({ error: 'انتهت جلسة الدخول.' });
+      return;
+    }
+    const body = req.body as Record<string, unknown>;
+    const inviteId = typeof body?.inviteId === 'string' ? body.inviteId : '';
+    const action = body?.action;
+    const inv = socialInvites.get(inviteId);
+    if (!inv || inv.toUid !== account.uid) {
+      res.status(404).json({ error: 'الدعوة غير موجودة.' });
+      return;
+    }
+    if (inv.status !== 'pending' || (action !== 'accepted' && action !== 'declined')) {
+      res.status(400).json({ error: 'إجراء غير صالح.' });
+      return;
+    }
+    inv.status = action;
+    inv.updatedAt = Date.now();
+    saveSocialToDisk();
+    res.json({ ok: true });
+  });
+
   app.get('/api/health', (_req, res) => {
     res.json({ status: 'ok', activeRooms: rooms.size });
   });
@@ -3101,7 +3389,7 @@ async function bootstrap() {
 
   app.get('/api/rooms', (_req, res) => {
     const publicRooms: PublicRoomSummary[] = Array.from(rooms.values())
-      .filter((r) => !r.code.includes('#'))
+      .filter((r) => !r.code.includes('#') && !r.code.startsWith('PRIV-'))
       .map((r) => {
         const humans = Array.from(r.combatants.values()).filter((c) => !c.isBot).length;
         return {

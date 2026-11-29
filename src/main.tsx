@@ -2,6 +2,7 @@ import { createRoot } from 'react-dom/client';
 import App from './App.tsx';
 import { ErrorBoundary } from './components/ErrorBoundary.tsx';
 import { FirebaseAuthProvider } from './contexts/FirebaseAuthContext.tsx';
+import { FriendsProvider } from './contexts/FriendsContext.tsx';
 import { isFileOrElectronRuntime } from './shared/runtimeEnv.ts';
 import './index.css';
 
@@ -18,7 +19,9 @@ if (!isFileOrElectronRuntime() && typeof navigator !== 'undefined' && 'serviceWo
 createRoot(document.getElementById('root')!).render(
   <ErrorBoundary>
     <FirebaseAuthProvider>
-      <App />
+      <FriendsProvider>
+        <App />
+      </FriendsProvider>
     </FirebaseAuthProvider>
   </ErrorBoundary>,
 );
