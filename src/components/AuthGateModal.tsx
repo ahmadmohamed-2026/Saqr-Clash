@@ -95,7 +95,6 @@ export const AuthGateModal: React.FC = () => {
   const [passwordInput, setPasswordInput] = useState('');
   const [authBusy, setAuthBusy] = useState(false);
 
-  // Local Gmail modal state for file:// / Electron runtime
   const [localGmailOpen, setLocalGmailOpen] = useState(false);
   const [localGmailAddress, setLocalGmailAddress] = useState('');
   const [localGmailName, setLocalGmailName] = useState('');
@@ -134,7 +133,6 @@ export const AuthGateModal: React.FC = () => {
     );
   }
 
-  // Stage 1 & 2: Immediate First-Entry Auth Gate (Gmail / Phone Number / Email + small optional Offline button)
   if (!user && !isOfflineSession && !isPhoneSession) {
     const buildE164Phone = () => {
       const digits = phoneInput.replace(/[\s()-]/g, '').trim();
@@ -204,26 +202,14 @@ export const AuthGateModal: React.FC = () => {
             'saqr_local_gmail_account',
             JSON.stringify({ email: cleanedEmail, name: fallbackName })
           );
+          localStorage.setItem('saqr_last_player_name', fallbackName);
+          localStorage.setItem('saqr_player_name', fallbackName);
         } catch {
           // ignore storage errors
         }
 
-        const localPass = 'SaqrGmail#2026';
-        try {
-          await Promise.race([
-            signUpWithEmail(fallbackName, cleanedEmail, localPass),
-            new Promise<void>((resolve) => window.setTimeout(resolve, 1500)),
-          ]);
-        } catch {
-          try {
-            await Promise.race([
-              signInWithEmail(cleanedEmail, localPass),
-              new Promise<void>((resolve) => window.setTimeout(resolve, 1500)),
-            ]);
-          } catch {
-            enterOfflineMode(fallbackName, false);
-          }
-        }
+        clearAuthError();
+        enterOfflineMode(fallbackName, false);
         setLocalGmailOpen(false);
       } finally {
         setAuthBusy(false);
@@ -261,7 +247,6 @@ export const AuthGateModal: React.FC = () => {
         <div className="fixed inset-0 bg-gradient-to-t from-[#090c10] via-[#090c10]/76 to-[#090c10]/60" />
 
         <div className="relative z-10 w-full max-w-md my-auto space-y-4">
-          {/* Compact Branding + 600 Coins Gift */}
           <div className="text-center space-y-2">
             <div className="mx-auto w-14 h-14 rounded-2xl bg-[#10151d]/92 border-2 border-amber-400/70 flex items-center justify-center shadow-2xl">
               <svg
@@ -295,7 +280,6 @@ export const AuthGateModal: React.FC = () => {
           </div>
 
           <div className="bg-[#0e131a]/95 border border-amber-400/35 rounded-2xl p-5 space-y-4 shadow-2xl">
-            {/* Primary Option 1: Direct Gmail / Google Sign-In */}
             <button
               type="button"
               disabled={authBusy}
@@ -318,7 +302,6 @@ export const AuthGateModal: React.FC = () => {
               <div className="flex-1 h-[1px] bg-white/12" />
             </div>
 
-            {/* Method Tabs: Mobile Phone Number (default) vs Email */}
             <div className="grid grid-cols-2 gap-1.5 bg-white/5 p-1 rounded-xl border border-white/10">
               <button
                 type="button"
@@ -601,7 +584,6 @@ export const AuthGateModal: React.FC = () => {
             </div>
           </div>
 
-          {/* Small subtle side/bottom button solely for manual Offline Bots mode */}
           <div className="flex items-center justify-end">
             <button
               type="button"
@@ -615,7 +597,6 @@ export const AuthGateModal: React.FC = () => {
           </div>
         </div>
 
-        {/* Local Gmail Quick-Login Modal for file:// / Electron */}
         {localGmailOpen && (
           <div className="fixed inset-0 z-50 bg-black/75 flex items-center justify-center p-4">
             <form
@@ -686,7 +667,6 @@ export const AuthGateModal: React.FC = () => {
     );
   }
 
-  // Stage 3: Independent Battle Display Name & Avatar Selection (Animal or Custom Photo)
   if (profile && !profile.nameConfirmed) {
     const handleFileUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
       const file = e.target.files?.[0];
