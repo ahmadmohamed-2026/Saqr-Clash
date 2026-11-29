@@ -31,6 +31,7 @@ import {
   SkinId,
 } from '../shared/catalog';
 import { DEFAULT_AVATAR_ID, sanitizeAvatarId, sanitizeCustomAvatar } from '../shared/avatars';
+import { isFileOrElectronRuntime } from '../shared/runtimeEnv';
 import {
   OperationType,
   auth,
@@ -75,12 +76,14 @@ export type InventoryItemType = 'outfit' | 'helmet' | 'armor' | 'skin';
 
 interface FirebaseAuthContextValue {
   user: User | null;
+  isOfflineSession: boolean;
   authLoading: boolean;
   profile: UserProfileDoc | null;
   profileLoading: boolean;
   ownedIds: Set<string>;
   authError: string | null;
   clearAuthError: () => void;
+  enterOfflineMode: (initialName?: string, markConfirmed?: boolean) => void;
   signUpWithEmail: (name: string, email: string, password: string) => Promise<void>;
   signInWithEmail: (email: string, password: string) => Promise<void>;
   signInWithGoogle: () => Promise<void>;
@@ -113,6 +116,9 @@ interface FirebaseAuthContextValue {
   }) => Promise<void>;
 }
 
+const OFFLINE_PROFILE_KEY = 'alsaha_offline_profile_v1';
+const OFFLINE_INV_KEY = 'alsaha_offline_inv_v1';
+
 const STARTER_FREE_IDS = new Set<string>([
   ...OUTFITS.filter((o) => o.price === 0 && !o.unlockHintAr).map((o) => o.id),
   ...HELMETS.filter((h) => h.price === 0).map((h) => h.id),
@@ -124,6 +130,89 @@ function sanitizeDisplayName(raw: string | null | undefined): string {
   const cleaned = (raw || '').replace(/[<>]/g, '').trim().slice(0, 24);
   if (cleaned.length >= 2) return cleaned;
   return 'مقاتل الساحة';
+}
+
+function createDefaultOfflineProfile(initialName?: string, markConfirmed = false): UserProfileDoc {
+  return {
+    uid: 'offline_local_player',
+    playerName: sanitizeDisplayName(initialName || 'مقاتل الساحة'),
+    nameConfirmed: markConfirmed,
+    avatarId: DEFAULT_AVATAR_ID,
+    customAvatarData: '',
+    coins: 600,
+    xp: 0,
+    kills: 0,
+    assists: 0,
+    wins: 0,
+    matches: 0,
+    equippedOutfitId: 'desert_phantom',
+    equippedHelmetId: 'helmet_starter_cap',
+    equippedArmorId: 'armor_starter_light',
+    equippedWeaponSkinId: 'skin_weapon_default',
+    equippedGrenadeSkinId: 'skin_grenade_default',
+    equippedSmokeSkinId: 'skin_smoke_default',
+    equippedMolotovSkinId: 'skin_molotov_default',
+  };
+}
+
+function loadOfflineProfile(): UserProfileDoc | null {
+  try {
+    const raw = window.localStorage.getItem(OFFLINE_PROFILE_KEY);
+    if (!raw) return null;
+    const d = JSON.parse(raw) as Partial<UserProfileDoc>;
+    return {
+      uid: 'offline_local_player',
+      playerName: sanitizeDisplayName(d.playerName),
+      nameConfirmed: Boolean(d.nameConfirmed),
+      avatarId: sanitizeAvatarId(d.avatarId),
+      customAvatarData: sanitizeCustomAvatar(d.customAvatarData),
+      coins: typeof d.coins === 'number' ? d.coins : 600,
+      xp: Number(d.xp) || 0,
+      kills: Number(d.kills) || 0,
+      assists: Number(d.assists) || 0,
+      wins: Number(d.wins) || 0,
+      matches: Number(d.matches) || 0,
+      equippedOutfitId: String(d.equippedOutfitId || 'desert_phantom'),
+      equippedHelmetId: String(d.equippedHelmetId || 'helmet_starter_cap'),
+      equippedArmorId: String(d.equippedArmorId || 'armor_starter_light'),
+      equippedWeaponSkinId: String(d.equippedWeaponSkinId || 'skin_weapon_default'),
+      equippedGrenadeSkinId: String(d.equippedGrenadeSkinId || 'skin_grenade_default'),
+      equippedSmokeSkinId: String(d.equippedSmokeSkinId || 'skin_smoke_default'),
+      equippedMolotovSkinId: String(d.equippedMolotovSkinId || 'skin_molotov_default'),
+    };
+  } catch {
+    return null;
+  }
+}
+
+function saveOfflineProfile(next: UserProfileDoc) {
+  try {
+    window.localStorage.setItem(OFFLINE_PROFILE_KEY, JSON.stringify(next));
+  } catch {
+    // Ignore localStorage quota issues
+  }
+}
+
+function loadOfflineInventory(): Set<string> {
+  try {
+    const raw = window.localStorage.getItem(OFFLINE_INV_KEY);
+    if (!raw) return new Set<string>();
+    const arr = JSON.parse(raw);
+    if (Array.isArray(arr)) {
+      return new Set<string>(arr.map((x) => String(x)));
+    }
+    return new Set<string>();
+  } catch {
+    return new Set<string>();
+  }
+}
+
+function saveOfflineInventory(ids: Set<string>) {
+  try {
+    window.localStorage.setItem(OFFLINE_INV_KEY, JSON.stringify(Array.from(ids)));
+  } catch {
+    // Ignore storage issues
+  }
 }
 
 function mapAuthErrorToArabic(err: unknown, providerLabel: string): string {
@@ -160,37 +249,81 @@ function mapAuthErrorToArabic(err: unknown, providerLabel: string): string {
     return 'محاولات كثيرة متتالية. يرجى الانتظار لحظات والمحاولة مجدداً.';
   }
   if (message.includes('unauthorized-domain')) {
-    return `النطاق الحالي غير مضاف في Authorized Domains لمزود ${providerLabel} في Firebase.`;
+    return `التشغيل محلياً عبر file:// أو نطاق غير مصرح. استخدم زر «العب أوفلاين (وضع محلي)» بالأسفل.`;
   }
-  return `تعذر تسجيل الدخول عبر ${providerLabel}. تأكد من البيانات أو حاول بطريقة أخرى.`;
+  if (message.includes('network-request-failed')) {
+    return 'لا يوجد اتصال بالإنترنت حالياً. يمكنك اللعب فوراً بالضغط على «العب أوفلاين».';
+  }
+  return `تعذر تسجيل الدخول عبر ${providerLabel}. تأكد من البيانات أو العب أوفلاين.`;
 }
 
 const FirebaseAuthContext = createContext<FirebaseAuthContextValue | null>(null);
 
 export const FirebaseAuthProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
+  const initialOffline = isFileOrElectronRuntime() ? loadOfflineProfile() : null;
   const [user, setUser] = useState<User | null>(null);
-  const [authLoading, setAuthLoading] = useState<boolean>(true);
-  const [profile, setProfile] = useState<UserProfileDoc | null>(null);
+  const [isOfflineSession, setIsOfflineSession] = useState<boolean>(Boolean(initialOffline));
+  const [authLoading, setAuthLoading] = useState<boolean>(() => !isFileOrElectronRuntime() && !initialOffline);
+  const [profile, setProfile] = useState<UserProfileDoc | null>(() => initialOffline);
   const [profileLoading, setProfileLoading] = useState<boolean>(false);
-  const [dbOwnedIds, setDbOwnedIds] = useState<Set<string>>(() => new Set());
+  const [dbOwnedIds, setDbOwnedIds] = useState<Set<string>>(() =>
+    initialOffline ? loadOfflineInventory() : new Set(),
+  );
   const [authError, setAuthError] = useState<string | null>(null);
   const pendingSignupNameRef = useRef<string | null>(null);
 
-  useEffect(() => {
-    const unsub = onAuthStateChanged(auth, (nextUser) => {
-      setUser(nextUser);
-      setAuthLoading(false);
-      if (!nextUser) {
-        setProfile(null);
-        setDbOwnedIds(new Set());
-        setProfileLoading(false);
-      }
-    });
-    return () => unsub();
+  const enterOfflineMode = useCallback((initialName?: string, markConfirmed = false) => {
+    setAuthError(null);
+    const saved = loadOfflineProfile();
+    const nextProfile = saved
+      ? {
+          ...saved,
+          playerName: initialName ? sanitizeDisplayName(initialName) : saved.playerName,
+          nameConfirmed: markConfirmed ? true : saved.nameConfirmed,
+        }
+      : createDefaultOfflineProfile(initialName, markConfirmed);
+    saveOfflineProfile(nextProfile);
+    setUser(null);
+    setIsOfflineSession(true);
+    setAuthLoading(false);
+    setProfileLoading(false);
+    setProfile(nextProfile);
+    setDbOwnedIds(loadOfflineInventory());
   }, []);
 
   useEffect(() => {
-    if (!user) return;
+    if (isFileOrElectronRuntime()) {
+      setAuthLoading(false);
+      return;
+    }
+
+    let settled = false;
+    const timeoutId = window.setTimeout(() => {
+      if (!settled) {
+        setAuthLoading(false);
+      }
+    }, 2200);
+
+    const unsub = onAuthStateChanged(auth, (nextUser) => {
+      settled = true;
+      window.clearTimeout(timeoutId);
+      setUser(nextUser);
+      setAuthLoading(false);
+      if (nextUser) {
+        setIsOfflineSession(false);
+      } else {
+        setProfile((prev) => (isOfflineSession ? prev : null));
+        setProfileLoading(false);
+      }
+    });
+    return () => {
+      window.clearTimeout(timeoutId);
+      unsub();
+    };
+  }, [isOfflineSession]);
+
+  useEffect(() => {
+    if (!user || isOfflineSession) return;
     let cancelled = false;
     setProfileLoading(true);
     const userPath = `users/${user.uid}`;
@@ -249,7 +382,8 @@ export const FirebaseAuthProvider: React.FC<{ children: React.ReactNode }> = ({ 
         }
       } catch (err) {
         if (!cancelled) {
-          handleFirestoreError(err, OperationType.WRITE, userPath);
+          console.warn('Firestore ensureProfile fallback:', err);
+          setProfileLoading(false);
         }
       }
     };
@@ -285,6 +419,7 @@ export const FirebaseAuthProvider: React.FC<{ children: React.ReactNode }> = ({ 
         }
       },
       (error) => {
+        setProfileLoading(false);
         handleFirestoreError(error, OperationType.GET, userPath);
       },
     );
@@ -310,7 +445,7 @@ export const FirebaseAuthProvider: React.FC<{ children: React.ReactNode }> = ({ 
       unsubProfile();
       unsubInventory();
     };
-  }, [user]);
+  }, [user, isOfflineSession]);
 
   const ownedIds = useMemo(() => {
     const merged = new Set<string>(STARTER_FREE_IDS);
@@ -324,6 +459,10 @@ export const FirebaseAuthProvider: React.FC<{ children: React.ReactNode }> = ({ 
 
   const signUpWithEmail = useCallback(async (name: string, email: string, password: string) => {
     setAuthError(null);
+    if (isFileOrElectronRuntime()) {
+      enterOfflineMode(name, true);
+      return;
+    }
     const cleanName = sanitizeDisplayName(name);
     if (name.trim().length < 2) {
       setAuthError('يرجى إدخال اسم من حرفين على الأقل.');
@@ -345,10 +484,14 @@ export const FirebaseAuthProvider: React.FC<{ children: React.ReactNode }> = ({ 
       pendingSignupNameRef.current = null;
       setAuthError(mapAuthErrorToArabic(err, 'البريد الإلكتروني'));
     }
-  }, []);
+  }, [enterOfflineMode]);
 
   const signInWithEmail = useCallback(async (email: string, password: string) => {
     setAuthError(null);
+    if (isFileOrElectronRuntime()) {
+      enterOfflineMode(email.split('@')[0], true);
+      return;
+    }
     if (!email.trim().includes('@') || !password) {
       setAuthError('يرجى إدخال البريد الإلكتروني وكلمة المرور.');
       return;
@@ -358,38 +501,55 @@ export const FirebaseAuthProvider: React.FC<{ children: React.ReactNode }> = ({ 
     } catch (err) {
       setAuthError(mapAuthErrorToArabic(err, 'البريد الإلكتروني'));
     }
-  }, []);
+  }, [enterOfflineMode]);
 
   const signInWithGoogle = useCallback(async () => {
     setAuthError(null);
+    if (isFileOrElectronRuntime()) {
+      enterOfflineMode(undefined, false);
+      return;
+    }
     try {
       await signInWithPopup(auth, googleProvider);
     } catch (err) {
       setAuthError(mapAuthErrorToArabic(err, 'Google / Gmail'));
     }
-  }, []);
+  }, [enterOfflineMode]);
 
   const signInWithFacebook = useCallback(async () => {
     setAuthError(null);
+    if (isFileOrElectronRuntime()) {
+      enterOfflineMode(undefined, false);
+      return;
+    }
     try {
       await signInWithPopup(auth, facebookProvider);
     } catch (err) {
       setAuthError(mapAuthErrorToArabic(err, 'Facebook'));
     }
-  }, []);
+  }, [enterOfflineMode]);
 
   const signInWithTikTok = useCallback(async () => {
     setAuthError(null);
+    if (isFileOrElectronRuntime()) {
+      enterOfflineMode(undefined, false);
+      return;
+    }
     try {
       await signInWithPopup(auth, tiktokProvider);
     } catch (err) {
       setAuthError(mapAuthErrorToArabic(err, 'TikTok'));
     }
-  }, []);
+  }, [enterOfflineMode]);
 
   const logout = useCallback(async () => {
-    await signOut(auth);
-  }, []);
+    if (isOfflineSession) {
+      setIsOfflineSession(false);
+      setProfile(null);
+      return;
+    }
+    await signOut(auth).catch(() => {});
+  }, [isOfflineSession]);
 
   const updateIdentity = useCallback(
     async (
@@ -398,10 +558,26 @@ export const FirebaseAuthProvider: React.FC<{ children: React.ReactNode }> = ({ 
       customAvatarData: string,
       markConfirmed = true,
     ) => {
-      if (!user) return;
       const cleanName = sanitizeDisplayName(name);
       const cleanAvatarId = sanitizeAvatarId(avatarId);
       const cleanCustomData = sanitizeCustomAvatar(customAvatarData);
+
+      if (isOfflineSession || !user) {
+        setProfile((prev) => {
+          const base = prev || createDefaultOfflineProfile(cleanName, markConfirmed);
+          const next: UserProfileDoc = {
+            ...base,
+            playerName: cleanName,
+            nameConfirmed: markConfirmed,
+            avatarId: cleanAvatarId,
+            customAvatarData: cleanCustomData,
+          };
+          saveOfflineProfile(next);
+          return next;
+        });
+        return;
+      }
+
       const path = `users/${user.uid}`;
       try {
         await updateDoc(doc(db, 'users', user.uid), {
@@ -415,7 +591,7 @@ export const FirebaseAuthProvider: React.FC<{ children: React.ReactNode }> = ({ 
         handleFirestoreError(err, OperationType.UPDATE, path);
       }
     },
-    [user],
+    [user, isOfflineSession],
   );
 
   const updatePlayerName = useCallback(
@@ -432,7 +608,15 @@ export const FirebaseAuthProvider: React.FC<{ children: React.ReactNode }> = ({ 
 
   const equipCosmetic = useCallback(
     async (field: EquippedSlotField, itemId: string) => {
-      if (!user) return;
+      if (isOfflineSession || !user) {
+        setProfile((prev) => {
+          if (!prev) return prev;
+          const next = { ...prev, [field]: itemId };
+          saveOfflineProfile(next);
+          return next;
+        });
+        return;
+      }
       const path = `users/${user.uid}`;
       try {
         await updateDoc(doc(db, 'users', user.uid), {
@@ -443,13 +627,22 @@ export const FirebaseAuthProvider: React.FC<{ children: React.ReactNode }> = ({ 
         handleFirestoreError(err, OperationType.UPDATE, path);
       }
     },
-    [user],
+    [user, isOfflineSession],
   );
 
   const spendCoins = useCallback(
     async (amount: number): Promise<boolean> => {
-      if (!user || !profile || amount <= 0) return false;
+      if (!profile || amount <= 0) return false;
       if (profile.coins < amount) return false;
+      if (isOfflineSession || !user) {
+        const next: UserProfileDoc = {
+          ...profile,
+          coins: profile.coins - amount,
+        };
+        setProfile(next);
+        saveOfflineProfile(next);
+        return true;
+      }
       const path = `users/${user.uid}`;
       try {
         await updateDoc(doc(db, 'users', user.uid), {
@@ -461,7 +654,7 @@ export const FirebaseAuthProvider: React.FC<{ children: React.ReactNode }> = ({ 
         handleFirestoreError(err, OperationType.UPDATE, path);
       }
     },
-    [user, profile],
+    [user, profile, isOfflineSession],
   );
 
   const purchaseItem = useCallback(
@@ -471,11 +664,28 @@ export const FirebaseAuthProvider: React.FC<{ children: React.ReactNode }> = ({ 
       price: number,
       equipField: EquippedSlotField,
     ): Promise<boolean> => {
-      if (!user || !profile) return false;
+      if (!profile) return false;
       if (ownedIds.has(itemId)) {
         await equipCosmetic(equipField, itemId);
         return true;
       }
+
+      if (isOfflineSession || !user) {
+        if (price > 0 && profile.coins < price) return false;
+        const nextOwned = new Set(dbOwnedIds);
+        nextOwned.add(itemId);
+        setDbOwnedIds(nextOwned);
+        saveOfflineInventory(nextOwned);
+        const nextProfile: UserProfileDoc = {
+          ...profile,
+          coins: price > 0 ? profile.coins - price : profile.coins,
+          [equipField]: itemId,
+        };
+        setProfile(nextProfile);
+        saveOfflineProfile(nextProfile);
+        return true;
+      }
+
       if (price <= 0) {
         const invPath = `users/${user.uid}/inventory/${itemId}`;
         try {
@@ -513,12 +723,19 @@ export const FirebaseAuthProvider: React.FC<{ children: React.ReactNode }> = ({ 
         handleFirestoreError(err, OperationType.WRITE, userPath);
       }
     },
-    [user, profile, ownedIds, equipCosmetic],
+    [user, profile, ownedIds, dbOwnedIds, isOfflineSession, equipCosmetic],
   );
 
   const unlockItemInInventory = useCallback(
     async (itemType: InventoryItemType, itemId: string) => {
-      if (!user || ownedIds.has(itemId)) return;
+      if (ownedIds.has(itemId)) return;
+      if (isOfflineSession || !user) {
+        const nextOwned = new Set(dbOwnedIds);
+        nextOwned.add(itemId);
+        setDbOwnedIds(nextOwned);
+        saveOfflineInventory(nextOwned);
+        return;
+      }
       const invPath = `users/${user.uid}/inventory/${itemId}`;
       try {
         await setDoc(doc(db, 'users', user.uid, 'inventory', itemId), {
@@ -531,7 +748,7 @@ export const FirebaseAuthProvider: React.FC<{ children: React.ReactNode }> = ({ 
         handleFirestoreError(err, OperationType.CREATE, invPath);
       }
     },
-    [user, ownedIds],
+    [user, ownedIds, dbOwnedIds, isOfflineSession],
   );
 
   const grantMatchRewards = useCallback(
@@ -543,13 +760,31 @@ export const FirebaseAuthProvider: React.FC<{ children: React.ReactNode }> = ({ 
       winsDelta: number;
       matchesDelta: number;
     }) => {
-      if (!user || !profile) return;
+      if (!profile) return;
       const cDelta = Math.max(0, Math.min(2500, Math.round(deltas.coinsDelta)));
       const xDelta = Math.max(0, Math.min(2500, Math.round(deltas.xpDelta)));
       const kDelta = Math.max(0, Math.min(200, Math.round(deltas.killsDelta)));
       const aDelta = Math.max(0, Math.min(200, Math.round(deltas.assistsDelta || 0)));
       const wDelta = Math.max(0, Math.min(1, Math.round(deltas.winsDelta)));
       const mDelta = Math.max(0, Math.min(1, Math.round(deltas.matchesDelta)));
+
+      if (isOfflineSession || !user) {
+        setProfile((prev) => {
+          if (!prev) return prev;
+          const next: UserProfileDoc = {
+            ...prev,
+            coins: Math.min(10000000, prev.coins + cDelta),
+            xp: Math.min(10000000, prev.xp + xDelta),
+            kills: Math.min(1000000, prev.kills + kDelta),
+            assists: Math.min(1000000, prev.assists + aDelta),
+            wins: Math.min(1000000, prev.wins + wDelta),
+            matches: Math.min(1000000, prev.matches + mDelta),
+          };
+          saveOfflineProfile(next);
+          return next;
+        });
+        return;
+      }
 
       const path = `users/${user.uid}`;
       try {
@@ -566,19 +801,21 @@ export const FirebaseAuthProvider: React.FC<{ children: React.ReactNode }> = ({ 
         handleFirestoreError(err, OperationType.UPDATE, path);
       }
     },
-    [user, profile],
+    [user, profile, isOfflineSession],
   );
 
   return (
     <FirebaseAuthContext.Provider
       value={{
         user,
+        isOfflineSession,
         authLoading,
         profile,
         profileLoading,
         ownedIds,
         authError,
         clearAuthError,
+        enterOfflineMode,
         signUpWithEmail,
         signInWithEmail,
         signInWithGoogle,

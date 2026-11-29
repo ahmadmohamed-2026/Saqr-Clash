@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useState } from 'react';
+import { isFileOrElectronRuntime } from '../shared/runtimeEnv';
 
 interface BeforeInstallPromptEvent extends Event {
   prompt: () => Promise<void>;
@@ -7,11 +8,13 @@ interface BeforeInstallPromptEvent extends Event {
 
 export function usePWAInstall() {
   const [deferredPrompt, setDeferredPrompt] = useState<BeforeInstallPromptEvent | null>(null);
-  const [isInstalled, setIsInstalled] = useState(false);
+  const [isInstalled, setIsInstalled] = useState(() => isFileOrElectronRuntime());
   const [platform, setPlatform] = useState<'ios' | 'android' | 'windows' | 'desktop'>('desktop');
 
   useEffect(() => {
+    const isElectronOrFile = isFileOrElectronRuntime();
     const standalone =
+      isElectronOrFile ||
       window.matchMedia('(display-mode: standalone)').matches ||
       (window.navigator as unknown as { standalone?: boolean }).standalone === true;
     setIsInstalled(standalone);
@@ -24,6 +27,8 @@ export function usePWAInstall() {
     else if (isAndroid) setPlatform('android');
     else if (isWindows) setPlatform('windows');
     else setPlatform('desktop');
+
+    if (isElectronOrFile) return;
 
     const onBeforeInstall = (e: Event) => {
       e.preventDefault();

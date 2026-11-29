@@ -12,6 +12,7 @@ import {
   Flame,
   Hand,
   HeartHandshake,
+  MessageSquare,
   Radio,
   Repeat,
   RotateCw,
@@ -36,6 +37,7 @@ interface TouchControlsOverlayProps {
   onInteract: () => void;
   onToggleVehicle: () => void;
   onSelectSlot: (slot: ActiveEquipmentSlot) => void;
+  onOpenQuickChat: () => void;
 }
 
 export const TouchControlsOverlay: React.FC<TouchControlsOverlayProps> = ({
@@ -53,6 +55,7 @@ export const TouchControlsOverlay: React.FC<TouchControlsOverlayProps> = ({
   onCycleZoom,
   onInteract,
   onToggleVehicle,
+  onOpenQuickChat,
 }) => {
   const padSizePx =
     settings.joystickSize === 'small' ? 102 : settings.joystickSize === 'large' ? 146 : 124;
@@ -400,6 +403,18 @@ export const TouchControlsOverlay: React.FC<TouchControlsOverlayProps> = ({
                       <Repeat className="w-4 h-4 text-amber-300" />
                     </button>
                   )}
+
+                  <button
+                    type="button"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      onOpenQuickChat();
+                    }}
+                    className="w-11 h-11 rounded-full bg-[#0c1015]/85 border border-cyan-400/50 text-cyan-300 flex items-center justify-center shadow-lg"
+                    title="عجلة التواصل السريع"
+                  >
+                    <MessageSquare className="w-4 h-4" />
+                  </button>
 
                   <button
                     type="button"

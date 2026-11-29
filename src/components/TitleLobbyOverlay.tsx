@@ -101,6 +101,7 @@ interface TitleLobbyOverlayProps {
   effectiveIsMobile: boolean;
   onUpdateControlSettings: (patch: Partial<ControlSettings>) => void;
   wsConnected: boolean;
+  offlineMode: boolean;
   leaderboardEntries: LeaderboardEntry[];
   leaderboardLoading: boolean;
   leaderboardError: string | null;
@@ -168,6 +169,7 @@ export const TitleLobbyOverlay: React.FC<TitleLobbyOverlayProps> = ({
   effectiveIsMobile,
   onUpdateControlSettings,
   wsConnected,
+  offlineMode,
   leaderboardEntries,
   leaderboardLoading,
   leaderboardError,
@@ -294,7 +296,10 @@ export const TitleLobbyOverlay: React.FC<TitleLobbyOverlayProps> = ({
 
   const copyInviteLink = () => {
     const code = roomState?.roomCode || roomInput || 'SAHA-1';
-    const url = `${window.location.origin}?room=${encodeURIComponent(code)}`;
+    const isFile =
+      typeof window !== 'undefined' &&
+      (window.location.protocol === 'file:' || !window.location.origin || window.location.origin === 'null');
+    const url = isFile ? code : `${window.location.origin}?room=${encodeURIComponent(code)}`;
     navigator.clipboard?.writeText(url).catch(() => {});
     setCopied(true);
     setTimeout(() => setCopied(false), 1800);
@@ -327,11 +332,15 @@ export const TitleLobbyOverlay: React.FC<TitleLobbyOverlayProps> = ({
               <h1 className="text-2xl sm:text-3xl font-extrabold tracking-tight text-white leading-none">
                 الساحة
               </h1>
-              <p className="text-xs font-bold text-amber-400 mt-1">
-                اللوبي · ساحة المعركة الملكية
+              <p className="text-xs font-bold text-amber-400 mt-1 flex items-center gap-2">
+                <span>اللوبي · ساحة المعركة الملكية</span>
+                {offlineMode && !wsConnected && (
+                  <span className="px-2 py-0.5 rounded bg-cyan-500/20 border border-cyan-400/40 text-[10px] text-cyan-200 font-extrabold">
+                    وضع محلي (أوفلاين ببوتات)
+                  </span>
+                )}
               </p>
             </div>
-            <PWAInstallButton compact />
           </div>
 
           <p className="hidden md:block text-[11px] text-slate-200/90 bg-[#0b0e12]/82 px-3 py-1.5 rounded border border-white/10 leading-relaxed">
@@ -344,7 +353,8 @@ export const TitleLobbyOverlay: React.FC<TitleLobbyOverlayProps> = ({
             <span className="font-mono-num text-amber-300">R</span> · أسلحة:{' '}
             <span className="font-mono-num text-amber-300">1/2</span> · قنابل:{' '}
             <span className="font-mono-num text-amber-300">3/4/5 / Q</span> · منظار:{' '}
-            <span className="font-mono-num text-amber-300">Z</span>
+            <span className="font-mono-num text-amber-300">Z</span> · تواصل:{' '}
+            <span className="font-mono-num text-cyan-300">B / Y</span>
           </p>
         </div>
 
@@ -699,12 +709,15 @@ export const TitleLobbyOverlay: React.FC<TitleLobbyOverlayProps> = ({
                   onResetPreview();
                   onStartMatch();
                 }}
-                disabled={!wsConnected}
-                className="flex items-center gap-2 px-5 py-2 text-sm font-bold bg-amber-500 hover:bg-amber-400 disabled:opacity-50 text-slate-950 rounded-lg transition-colors cursor-pointer whitespace-nowrap shrink-0"
+                className="flex items-center gap-2 px-5 py-2 text-sm font-bold bg-amber-500 hover:bg-amber-400 text-slate-950 rounded-lg transition-colors cursor-pointer whitespace-nowrap shrink-0"
               >
                 <Crosshair className="w-4 h-4" />
                 <span>
-                  {members.length > 1 ? `ابدأ المعركة (${readyCount}/${members.length})` : 'ابدأ المعركة'}
+                  {members.length > 1
+                    ? `ابدأ المعركة (${readyCount}/${members.length})`
+                    : offlineMode && !wsConnected
+                    ? 'ابدأ المعركة (لعب محلي)'
+                    : 'ابدأ المعركة'}
                 </span>
               </button>
             </div>
@@ -789,7 +802,7 @@ export const TitleLobbyOverlay: React.FC<TitleLobbyOverlayProps> = ({
                             : 'bg-white/8 text-slate-300 hover:bg-white/14'
                         }`}
                       >
-                        نقاط وعودة (120ث)
+                        نقاط وعودة (5 دقائق)
                       </button>
                       <button
                         type="button"
@@ -994,7 +1007,7 @@ export const TitleLobbyOverlay: React.FC<TitleLobbyOverlayProps> = ({
                         <span className={cfg.respawnEnabled ? 'text-emerald-400 font-semibold' : 'text-rose-400 font-semibold'}>
                           {modeId === 'custom_room'
                             ? activeCustomRule === 'respawn'
-                              ? 'عودة 120ث'
+                              ? 'عودة 5 د'
                               : 'إقصاء مباشر'
                             : cfg.respawnEnabled
                             ? 'عودة فورية'
@@ -1197,7 +1210,9 @@ export const TitleLobbyOverlay: React.FC<TitleLobbyOverlayProps> = ({
                 {/* Connected Squad Members with Avatars & Explicit Consent Status */}
                 <div className="md:col-span-5 flex items-center gap-2 overflow-x-auto tactical-scroll">
                   {members.length === 0 ? (
-                    <span className="text-xs text-slate-400">جاري الاتصال بسيرفر الغرفة...</span>
+                    <span className="text-xs text-slate-400">
+                      {offlineMode ? 'وضع اللعب المحلي جاهز — اضغط ابدأ المعركة للعب ضد البوتات.' : 'جاري الاتصال بسيرفر الغرفة...'}
+                    </span>
                   ) : (
                     members.map((m) => {
                       return (

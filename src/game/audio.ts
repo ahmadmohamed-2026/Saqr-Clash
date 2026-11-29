@@ -780,6 +780,32 @@ class TacticalAudio {
     noise.start(now);
     noise.stop(now + 0.48);
   }
+
+  public playQuickChatPing(category: 'alert' | 'supply' | 'tactic' | 'social' = 'tactic') {
+    const ctx = this.ensureContext();
+    const out = this.sfxGain;
+    if (!ctx || !out) return;
+    const now = ctx.currentTime;
+    const freqs =
+      category === 'alert'
+        ? [1040, 1420]
+        : category === 'supply'
+        ? [780, 1060]
+        : [880, 1220];
+
+    freqs.forEach((f, idx) => {
+      const osc = ctx.createOscillator();
+      const gain = ctx.createGain();
+      osc.type = 'sine';
+      osc.frequency.setValueAtTime(f, now + idx * 0.065);
+      gain.gain.setValueAtTime(0.14, now + idx * 0.065);
+      gain.gain.exponentialRampToValueAtTime(0.001, now + idx * 0.065 + 0.09);
+      osc.connect(gain);
+      gain.connect(out);
+      osc.start(now + idx * 0.065);
+      osc.stop(now + idx * 0.065 + 0.095);
+    });
+  }
 }
 
 export const tacticalAudio = new TacticalAudio();

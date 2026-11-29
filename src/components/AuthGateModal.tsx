@@ -14,6 +14,7 @@ import {
   UserPlus,
 } from 'lucide-react';
 import { ANIMAL_AVATARS, DEFAULT_AVATAR_ID } from '../shared/avatars';
+import { isFileOrElectronRuntime } from '../shared/runtimeEnv';
 import { useFirebaseAuth } from '../contexts/FirebaseAuthContext';
 import { AvatarBadge } from './AvatarBadge';
 import battleActionBackdrop from '../assets/images/battle_action_backdrop_1795820516350.jpg';
@@ -61,11 +62,13 @@ export async function compressAvatarFile(file: File): Promise<string> {
 export const AuthGateModal: React.FC = () => {
   const {
     user,
+    isOfflineSession,
     authLoading,
     profile,
     profileLoading,
     authError,
     clearAuthError,
+    enterOfflineMode,
     signUpWithEmail,
     signInWithEmail,
     signInWithGoogle,
@@ -74,6 +77,7 @@ export const AuthGateModal: React.FC = () => {
     updateIdentity,
   } = useFirebaseAuth();
 
+  const isElectronOrFile = isFileOrElectronRuntime();
   const [enteredAuth, setEnteredAuth] = useState(false);
   const [authTab, setAuthTab] = useState<'signup' | 'login'>('signup');
   const [accountName, setAccountName] = useState('');
@@ -96,7 +100,7 @@ export const AuthGateModal: React.FC = () => {
     }
   }, [profile]);
 
-  if (authLoading || (user && profileLoading)) {
+  if (authLoading || ((user || isOfflineSession) && profileLoading && !profile)) {
     return (
       <div className="fixed inset-0 z-50 bg-[#0b0e12] flex items-center justify-center p-4">
         <img
@@ -112,8 +116,8 @@ export const AuthGateModal: React.FC = () => {
     );
   }
 
-  // Stage 1 & 2: Standalone Splash Screen + 4-Method Auth Gate (Lobby stays 100% hidden underneath)
-  if (!user) {
+  // Stage 1 & 2: Standalone Splash Screen + Auth Gate (or instant Offline Play on Electron / file://)
+  if (!user && !isOfflineSession) {
     const handleEmailSubmit = async (e: React.FormEvent) => {
       e.preventDefault();
       if (authBusy) return;
@@ -187,18 +191,32 @@ export const AuthGateModal: React.FC = () => {
               <span>هدية الترحيب الفورية: 600 عملة مجانية فور تسجيل الدخول</span>
             </div>
 
-            <div className="pt-2">
+            <div className="pt-2 flex flex-col items-center gap-2.5">
               <button
                 type="button"
                 onClick={() => {
                   clearAuthError();
-                  setEnteredAuth(true);
+                  if (isElectronOrFile) {
+                    enterOfflineMode(undefined, false);
+                  } else {
+                    setEnteredAuth(true);
+                  }
                 }}
                 className="mx-auto flex items-center justify-center gap-3 px-10 py-4 bg-amber-500 hover:bg-amber-400 text-slate-950 font-black text-lg rounded-xl shadow-2xl transition-transform active:scale-95 cursor-pointer"
               >
                 <Shield className="w-5 h-5" />
-                <span>دخول إلى الساحة</span>
+                <span>{isElectronOrFile ? 'العب الآن (وضع محلي كامل)' : 'دخول إلى الساحة'}</span>
               </button>
+
+              {!isElectronOrFile && (
+                <button
+                  type="button"
+                  onClick={() => enterOfflineMode(undefined, false)}
+                  className="text-xs font-bold text-cyan-300 hover:text-cyan-200 underline underline-offset-4 cursor-pointer"
+                >
+                  أو العب أوفلاين (حساب محلي ببوتات بدون نت)
+                </button>
+              )}
             </div>
           </div>
         ) : (
@@ -362,6 +380,14 @@ export const AuthGateModal: React.FC = () => {
                   <span>TikTok</span>
                 </button>
               </div>
+
+              <button
+                type="button"
+                onClick={() => enterOfflineMode(undefined, false)}
+                className="w-full py-2.5 bg-cyan-500/18 hover:bg-cyan-500/28 border border-cyan-400/50 text-cyan-200 font-extrabold text-xs rounded-xl transition-colors cursor-pointer"
+              >
+                اللعب أوفلاين فوراً (حساب محلي ببوتات بدون إنترنت)
+              </button>
             </div>
           </div>
         )}
@@ -428,7 +454,7 @@ export const AuthGateModal: React.FC = () => {
               </div>
               <h2 className="text-xl font-black text-white">اختر اسمك وصورتك</h2>
               <p className="text-[11px] text-slate-400">
-                اختر أي اسم مختلف عن حساب {user.email || 'دخولك'}، ويمكنك تغييره لاحقاً من اللوبي.
+                اختر أي اسم مختلف عن حساب {user?.email || 'دخولك المحلي'}، ويمكنك تغييره لاحقاً من اللوبي.
               </p>
             </div>
           </div>

@@ -1423,7 +1423,7 @@ export const MODE_CONFIGS: Record<MatchMode, ModeConfig> = {
     descAr: 'غرفة مخصصة للأصدقاء (2 إلى 4 لاعبين): اختر فريقك بالعلامة + للعب 1v1 أو 2v2 أو 2v1!',
     respawnEnabled: true,
     respawnDelayMs: 2500,
-    durationSec: 120,
+    durationSec: 300,
     maxCombatants: 4,
     teamCount: 2,
     hasVehicles: false,
@@ -1803,7 +1803,52 @@ export type ClientToServerMsg =
   | { type: 'toggle_vehicle'; vehicleId?: string }
   | { type: 'revive_teammate'; targetId: string | null }
   | { type: 'activate_recall_tower'; towerId: string }
-  | { type: 'send_cheer'; toPlayerId: string; kind: CheerGiftKind };
+  | { type: 'send_cheer'; toPlayerId: string; kind: CheerGiftKind }
+  | { type: 'quick_chat'; presetId: QuickChatPresetId };
+
+export type QuickChatPresetId =
+  | 'enemy_ahead'
+  | 'need_ammo'
+  | 'need_medkit'
+  | 'attack_now'
+  | 'cover_me'
+  | 'regroup'
+  | 'take_cover'
+  | 'roger_thanks';
+
+export type QuickChatCategory = 'alert' | 'supply' | 'tactic' | 'social';
+
+export interface QuickChatPreset {
+  id: QuickChatPresetId;
+  textAr: string;
+  shortAr: string;
+  category: QuickChatCategory;
+  colorHex: string;
+}
+
+export const QUICK_CHAT_PRESETS: QuickChatPreset[] = [
+  { id: 'enemy_ahead', textAr: 'عدو في الأفق!', shortAr: 'عدو في الأفق', category: 'alert', colorHex: '#f43f5e' },
+  { id: 'attack_now', textAr: 'هجوم الآن!', shortAr: 'هجوم!', category: 'tactic', colorHex: '#ef4444' },
+  { id: 'need_ammo', textAr: 'نحتاج ذخيرة!', shortAr: 'نحتاج ذخيرة', category: 'supply', colorHex: '#f59e0b' },
+  { id: 'need_medkit', textAr: 'أحتاج إسعافاً!', shortAr: 'أحتاج إسعافاً', category: 'supply', colorHex: '#10b981' },
+  { id: 'cover_me', textAr: 'غطّوني!', shortAr: 'غطّوني!', category: 'tactic', colorHex: '#38bdf8' },
+  { id: 'regroup', textAr: 'تجمّعوا عندي!', shortAr: 'تجمّعوا عندي', category: 'tactic', colorHex: '#60a5fa' },
+  { id: 'take_cover', textAr: 'احتموا بالساتر!', shortAr: 'احتموا بالساتر', category: 'alert', colorHex: '#fb923c' },
+  { id: 'roger_thanks', textAr: 'مفهوم / شكراً!', shortAr: 'مفهوم / شكراً', category: 'social', colorHex: '#a78bfa' },
+];
+
+export interface QuickChatMessage {
+  id: string;
+  senderId: string;
+  senderName: string;
+  avatarId?: string;
+  customAvatarData?: string;
+  teamId: number;
+  presetId: QuickChatPresetId;
+  textAr: string;
+  category: QuickChatCategory;
+  timestamp: number;
+}
 
 export interface LeaderboardEntry {
   playerKey: string;
@@ -1855,6 +1900,7 @@ export type ServerToClientMsg =
   | { type: 'vehicle_sync'; vehicleId: string | null; x?: number; y?: number; z?: number; yaw?: number }
   | { type: 'vehicle_alert'; message: string; severity: 'warn' | 'danger' }
   | { type: 'cheer_gift'; cheer: CheerGiftEvent }
+  | { type: 'quick_chat_msg'; msg: QuickChatMessage }
   | { type: 'recall_notice'; callerName: string; recalledNames: string[]; teamId: number }
   | { type: 'kill_feed'; entry: KillFeedEntry }
   | { type: 'leaderboard_update'; entries: LeaderboardEntry[] }

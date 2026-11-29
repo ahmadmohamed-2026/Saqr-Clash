@@ -14,6 +14,9 @@ import {
   MAP_RADIUS,
   MatchMode,
   PublicRoomSummary,
+  QUICK_CHAT_PRESETS,
+  QuickChatMessage,
+  QuickChatPresetId,
   RecallTowerState,
   RoomPhase,
   RoomStatePayload,
@@ -21,7 +24,9 @@ import {
   VehicleState,
 } from './shared/gameTypes';
 import { DEFAULT_AVATAR_ID } from './shared/avatars';
+import { isFileOrElectronRuntime } from './shared/runtimeEnv';
 import { ActiveEquipmentSlot, GameEngine, HudSnapshot } from './game/GameEngine';
+import { LocalOfflineMatchHost } from './game/localMatch';
 import { tacticalAudio } from './game/audio';
 import {
   MissionMetric,
@@ -156,6 +161,9 @@ function detectTouchCapable(): boolean {
 }
 
 function getInitialRoomCode(): string {
+  if (typeof window === 'undefined' || window.location.protocol === 'file:') {
+    return 'SAHA-1';
+  }
   const params = new URLSearchParams(window.location.search);
   const fromUrl = params.get('room');
   if (fromUrl && fromUrl.trim().length >= 2) {
@@ -176,6 +184,7 @@ export default function App() {
   const canvasMountRef = useRef<HTMLDivElement | null>(null);
   const engineRef = useRef<GameEngine | null>(null);
   const wsRef = useRef<WebSocket | null>(null);
+  const localMatchRef = useRef<LocalOfflineMatchHost | null>(null);
 
   const [localFallbackName, setLocalFallbackName] = useState<string>('مقاتل-01');
   const [previewGear, setPreviewGear] = useState<PreviewGearState>(EMPTY_PREVIEW_GEAR);
@@ -186,13 +195,14 @@ export default function App() {
   const [cheerToast, setCheerToast] = useState<string | null>(null);
   const [recallNotice, setRecallNotice] = useState<string | null>(null);
   const [roomInput, setRoomInput] = useState<string>(getInitialRoomCode);
-  const [localId, setLocalId] = useState<string>('');
+  const [localId, setLocalId] = useState<string>(() => (isFileOrElectronRuntime() ? 'local_player' : ''));
   const [localTeamId, setLocalTeamId] = useState<number>(1);
   const [roomState, setRoomState] = useState<RoomStatePayload | null>(null);
   const [publicRooms, setPublicRooms] = useState<PublicRoomSummary[]>([]);
   const [phase, setPhase] = useState<RoomPhase>('lobby');
   const [paused, setPaused] = useState<boolean>(false);
   const [wsConnected, setWsConnected] = useState<boolean>(false);
+  const [offlineMode, setOfflineMode] = useState<boolean>(() => isFileOrElectronRuntime());
 
   const [players, setPlayers] = useState<CombatantSnapshot[]>([]);
   const [loot, setLoot] = useState<LootItemState[]>([]);
@@ -200,6 +210,8 @@ export default function App() {
   const [recallTowers, setRecallTowers] = useState<RecallTowerState[]>([]);
   const [activeEffects, setActiveEffects] = useState<ActiveFieldEffect[]>([]);
   const [killFeed, setKillFeed] = useState<KillFeedEntry[]>([]);
+  const [quickChatFeed, setQuickChatFeed] = useState<QuickChatMessage[]>([]);
+  const [quickChatOpen, setQuickChatOpen] = useState<boolean>(false);
   const [hud, setHud] = useState<HudSnapshot>(INITIAL_HUD);
   const [earnedCoins, setEarnedCoins] = useState<number>(0);
   const [muted, setMuted] = useState<boolean>(() => tacticalAudio.muted);
@@ -292,6 +304,12 @@ export default function App() {
   const pendingAutoStartRef = useRef<boolean>(false);
   const matchRewardedRef = useRef<boolean>(false);
   const inWarmupRef = useRef<boolean>(false);
+  const offlineModeRef = useRef<boolean>(offlineMode);
+  offlineModeRef.current = offlineMode;
+  const quickChatHighlightedRef = useRef<QuickChatPresetId | null>(null);
+  const quickChatHoldStartRef = useRef<number>(0);
+  const quickChatOpenRef = useRef<boolean>(quickChatOpen);
+  quickChatOpenRef.current = quickChatOpen;
 
   const showNotice = useCallback((msg: string) => {
     setClaimToast(msg);
@@ -312,14 +330,167 @@ export default function App() {
     });
   }, []);
 
-  const sendWs = useCallback((msg: ClientToServerMsg) => {
-    const ws = wsRef.current;
-    if (ws && ws.readyState === WebSocket.OPEN) {
-      ws.send(JSON.stringify(msg));
+  const handleServerMsgRef = useRef<(msg: ServerToClientMsg) => void>(() => {});
+
+  const ensureLocalHost = useCallback(() => {
+    if (!localMatchRef.current) {
+      const p = profileRef.current;
+      const myId = localIdRef.current || 'local_player';
+      localIdRef.current = myId;
+      setLocalId(myId);
+      const host = new LocalOfflineMatchHost(
+        {
+          id: myId,
+          name: p.playerName,
+          avatarId: p.avatarId,
+          customAvatarData: p.customAvatarData,
+          outfitId: p.selectedOutfit,
+          helmetId: p.helmetId,
+          armorVestId: p.armorVestId,
+          weaponSkinId: p.weaponSkinId,
+          teamId: p.localTeamId,
+        },
+        {
+          onRoomState: (rs) => handleServerMsgRef.current({ type: 'room_state', roomState: rs }),
+          onMatchStarted: (payload) => handleServerMsgRef.current({ type: 'match_started', ...payload }),
+          onSnapshot: (snapshot) => handleServerMsgRef.current({ type: 'snapshot', snapshot }),
+          onShotFired: (shot) => handleServerMsgRef.current({ type: 'shot_fired', shot }),
+          onExplosionEvent: (explosion) => handleServerMsgRef.current({ type: 'explosion_event', explosion }),
+          onHitConfirm: (payload) => handleServerMsgRef.current({ type: 'hit_confirm', ...payload }),
+          onDamageTaken: (payload) => handleServerMsgRef.current({ type: 'damage_taken', ...payload }),
+          onInventorySync: (payload) => handleServerMsgRef.current({ type: 'inventory_sync', ...payload }),
+          onVehicleSync: (payload) => handleServerMsgRef.current({ type: 'vehicle_sync', ...payload }),
+          onVehicleAlert: (payload) => handleServerMsgRef.current({ type: 'vehicle_alert', ...payload }),
+          onRecallNotice: (payload) => handleServerMsgRef.current({ type: 'recall_notice', ...payload }),
+          onKillFeed: (entry) => handleServerMsgRef.current({ type: 'kill_feed', entry }),
+          onQuickChatMsg: (msg) => handleServerMsgRef.current({ type: 'quick_chat_msg', msg }),
+        },
+      );
+      host.setMode(roomModeRef.current, brFormatRef.current, customRuleRef.current);
+      localMatchRef.current = host;
     }
+    return localMatchRef.current;
   }, []);
 
+  const sendWs = useCallback(
+    (msg: ClientToServerMsg) => {
+      const ws = wsRef.current;
+      if (ws && ws.readyState === WebSocket.OPEN) {
+        ws.send(JSON.stringify(msg));
+        return;
+      }
+
+      // Local offline / fallback routing when server WebSocket is unavailable
+      if (!offlineModeRef.current && msg.type !== 'start_match') {
+        return;
+      }
+      const host = ensureLocalHost();
+      if (msg.type === 'player_state') {
+        host.updatePlayerState(msg);
+      } else if (msg.type === 'fire_shot') {
+        host.fireShot(msg);
+      } else if (msg.type === 'throw_item') {
+        host.throwItem(msg);
+      } else if (msg.type === 'pickup_loot') {
+        host.pickupLoot(msg.lootId);
+      } else if (msg.type === 'use_medkit') {
+        host.useMedkit();
+      } else if (msg.type === 'equip_armor_plate') {
+        host.equipArmorPlate();
+      } else if (msg.type === 'toggle_vehicle') {
+        host.toggleVehicle(msg.vehicleId);
+      } else if (msg.type === 'revive_teammate') {
+        host.reviveTeammate(msg.targetId);
+      } else if (msg.type === 'activate_recall_tower') {
+        host.activateRecallTower(msg.towerId);
+      } else if (msg.type === 'quick_chat') {
+        host.sendQuickChat(msg.presetId);
+      } else if (msg.type === 'set_mode') {
+        host.setMode(msg.mode, msg.brFormat, msg.customRule);
+      } else if (msg.type === 'update_profile') {
+        host.updateConfig({
+          name: msg.name,
+          avatarId: msg.avatarId || DEFAULT_AVATAR_ID,
+          customAvatarData: msg.customAvatarData || '',
+          outfitId: msg.outfitId,
+          helmetId: msg.helmetId || 'helmet_starter_cap',
+          armorVestId: msg.armorVestId || 'armor_starter_light',
+          weaponSkinId: msg.weaponSkinId || 'skin_weapon_default',
+          teamId: msg.teamId ?? profileRef.current.localTeamId,
+        });
+      } else if (msg.type === 'join_room') {
+        host.updateConfig(
+          {
+            name: msg.name,
+            avatarId: msg.avatarId || DEFAULT_AVATAR_ID,
+            customAvatarData: msg.customAvatarData || '',
+            outfitId: msg.outfitId,
+            helmetId: msg.helmetId || 'helmet_starter_cap',
+            armorVestId: msg.armorVestId || 'armor_starter_light',
+            weaponSkinId: msg.weaponSkinId || 'skin_weapon_default',
+            teamId: msg.teamId ?? profileRef.current.localTeamId,
+          },
+          msg.roomCode,
+        );
+      } else if (msg.type === 'return_to_lobby') {
+        host.returnToLobby();
+      } else if (msg.type === 'start_match') {
+        setOfflineMode(true);
+        offlineModeRef.current = true;
+        const p = profileRef.current;
+        host.updateConfig({
+          name: p.playerName,
+          avatarId: p.avatarId,
+          customAvatarData: p.customAvatarData,
+          outfitId: p.selectedOutfit,
+          helmetId: p.helmetId,
+          armorVestId: p.armorVestId,
+          weaponSkinId: p.weaponSkinId,
+          teamId: p.localTeamId,
+        });
+        host.startMatch();
+      }
+    },
+    [ensureLocalHost],
+  );
+
   const fetchLeaderboard = useCallback(async () => {
+    if (isFileOrElectronRuntime() || offlineModeRef.current) {
+      const p = profileRef.current;
+      setLeaderboardError(null);
+      setLeaderboardLoading(false);
+      setLeaderboardEntries([
+        {
+          playerKey: 'local_player',
+          name: p.playerName,
+          outfitId: p.selectedOutfit,
+          kills: profile?.kills ?? 0,
+          wins: profile?.wins ?? 0,
+          matches: profile?.matches ?? 0,
+          updatedAt: Date.now(),
+        },
+        {
+          playerKey: 'bot_champ_1',
+          name: 'النسر-01',
+          outfitId: 'desert_phantom',
+          kills: 18,
+          wins: 4,
+          matches: 12,
+          updatedAt: Date.now(),
+        },
+        {
+          playerKey: 'bot_champ_2',
+          name: 'العقاب-02',
+          outfitId: 'desert_phantom',
+          kills: 14,
+          wins: 3,
+          matches: 10,
+          updatedAt: Date.now(),
+        },
+      ]);
+      return;
+    }
+
     setLeaderboardLoading(true);
     setLeaderboardError(null);
     try {
@@ -332,13 +503,17 @@ export default function App() {
         setLeaderboardEntries(data.entries);
       }
     } catch {
-      setLeaderboardError('تعذر تحميل لوحة الصدارة حالياً.');
+      setLeaderboardError('تعذر تحميل لوحة الصدارة حالياً (الوضع المحلي متاح).');
     } finally {
       setLeaderboardLoading(false);
     }
-  }, []);
+  }, [profile?.kills, profile?.matches, profile?.wins]);
 
   const fetchPublicRooms = useCallback(async () => {
+    if (isFileOrElectronRuntime() || offlineModeRef.current) {
+      setPublicRooms([]);
+      return;
+    }
     try {
       const res = await fetch('/api/rooms');
       if (!res.ok) return;
@@ -484,60 +659,23 @@ export default function App() {
   const grantMatchRewardsRef = useRef(grantMatchRewards);
   grantMatchRewardsRef.current = grantMatchRewards;
 
-  useEffect(() => {
-    let closedByCleanup = false;
-    let reconnectTimer = 0;
+  const handleServerMsg = useCallback(
+    (msg: ServerToClientMsg) => {
+      if (msg.type === 'leaderboard_update') {
+        setLeaderboardEntries(msg.entries);
+        setLeaderboardError(null);
+        return;
+      }
 
-    const connect = () => {
-      const proto = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
-      const ws = new WebSocket(`${proto}//${window.location.host}/ws`);
-      wsRef.current = ws;
+      if (msg.type === 'error_msg') {
+        showNotice(msg.message);
+        return;
+      }
 
-      ws.onopen = () => {
-        setWsConnected(true);
-        const p = profileRef.current;
-        ws.send(
-          JSON.stringify({
-            type: 'join_room',
-            roomCode: p.roomInput,
-            name: p.playerName,
-            avatarId: p.avatarId,
-            customAvatarData: p.customAvatarData,
-            outfitId: p.selectedOutfit,
-            helmetId: p.helmetId,
-            armorVestId: p.armorVestId,
-            weaponSkinId: p.weaponSkinId,
-            mode: roomModeRef.current,
-            brFormat: brFormatRef.current,
-            customRule: customRuleRef.current,
-            teamId: p.localTeamId,
-          } satisfies ClientToServerMsg),
-        );
-      };
+      const engine = engineRef.current;
+      if (!engine) return;
 
-      ws.onmessage = (event) => {
-        let msg: ServerToClientMsg;
-        try {
-          msg = JSON.parse(event.data);
-        } catch {
-          return;
-        }
-
-        if (msg.type === 'leaderboard_update') {
-          setLeaderboardEntries(msg.entries);
-          setLeaderboardError(null);
-          return;
-        }
-
-        if (msg.type === 'error_msg') {
-          showNotice(msg.message);
-          return;
-        }
-
-        const engine = engineRef.current;
-        if (!engine) return;
-
-        if (msg.type === 'welcome') {
+      if (msg.type === 'welcome') {
           inWarmupRef.current = false;
           setLocalId(msg.playerId);
           localIdRef.current = msg.playerId;
@@ -586,7 +724,9 @@ export default function App() {
             if (pendingAutoStartRef.current) {
               pendingAutoStartRef.current = false;
               setPreviewGear(EMPTY_PREVIEW_GEAR);
-              ws.send(JSON.stringify({ type: 'start_match' } satisfies ClientToServerMsg));
+              if (wsRef.current && wsRef.current.readyState === WebSocket.OPEN) {
+                wsRef.current.send(JSON.stringify({ type: 'start_match' } satisfies ClientToServerMsg));
+              }
             }
           }
           fetchPublicRooms();
@@ -747,7 +887,9 @@ export default function App() {
             matchRewardedRef.current = false;
             setEarnedCoins(0);
             setPaused(false);
+            setQuickChatOpen(false);
             setKillFeed([]);
+            setQuickChatFeed([]);
             setActiveEffects([]);
             setVehicleAlert(null);
             setCheerToast(null);
@@ -832,14 +974,131 @@ export default function App() {
           }
         } else if (msg.type === 'kill_feed') {
           setKillFeed((prev) => [msg.entry, ...prev].slice(0, 5));
+        } else if (msg.type === 'quick_chat_msg') {
+          tacticalAudio.playQuickChatPing(msg.msg.category);
+          setQuickChatFeed((prev) => {
+            if (prev.some((m) => m.id === msg.msg.id)) return prev;
+            return [msg.msg, ...prev].slice(0, 5);
+          });
         }
+    },
+    [fetchPublicRooms, pushMissionDelta, showNotice],
+  );
+
+  handleServerMsgRef.current = handleServerMsg;
+
+  useEffect(() => {
+    const enterLocalOfflineFallback = () => {
+      setWsConnected(false);
+      setOfflineMode(true);
+      offlineModeRef.current = true;
+      const host = ensureLocalHost();
+      const rs = host.getRoomState();
+      setRoomState(rs);
+      const p = profileRef.current;
+      const pg = previewGearRef.current;
+      const engine = engineRef.current;
+      if (engine) {
+        engine.setLocalIdentity(
+          localIdRef.current || 'local_player',
+          p.selectedOutfit,
+          p.localTeamId,
+          rs.mode,
+          p.helmetId,
+          p.armorVestId,
+          p.weaponSkinId,
+        );
+        engine.setLobbyPreview(
+          pg.outfitId || p.selectedOutfit,
+          rs.members,
+          pg.helmetId || p.helmetId,
+          pg.armorVestId || p.armorVestId,
+          pg.weaponSkinId || p.weaponSkinId,
+        );
+      }
+      fetchLeaderboard();
+    };
+
+    if (isFileOrElectronRuntime()) {
+      enterLocalOfflineFallback();
+      return () => {
+        localMatchRef.current?.dispose();
+        localMatchRef.current = null;
+      };
+    }
+
+    let closedByCleanup = false;
+    let reconnectTimer = 0;
+    let failedOpenCount = 0;
+    let everOpened = false;
+
+    const connect = () => {
+      if (closedByCleanup) return;
+      const hostStr = window.location.host;
+      if (!hostStr) {
+        enterLocalOfflineFallback();
+        return;
+      }
+
+      const proto = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
+      let ws: WebSocket;
+      try {
+        ws = new WebSocket(`${proto}//${hostStr}/ws`);
+      } catch {
+        enterLocalOfflineFallback();
+        return;
+      }
+      wsRef.current = ws;
+      let didOpenThisSocket = false;
+
+      ws.onopen = () => {
+        didOpenThisSocket = true;
+        everOpened = true;
+        failedOpenCount = 0;
+        setWsConnected(true);
+        setOfflineMode(false);
+        offlineModeRef.current = false;
+        const p = profileRef.current;
+        ws.send(
+          JSON.stringify({
+            type: 'join_room',
+            roomCode: p.roomInput,
+            name: p.playerName,
+            avatarId: p.avatarId,
+            customAvatarData: p.customAvatarData,
+            outfitId: p.selectedOutfit,
+            helmetId: p.helmetId,
+            armorVestId: p.armorVestId,
+            weaponSkinId: p.weaponSkinId,
+            mode: roomModeRef.current,
+            brFormat: brFormatRef.current,
+            customRule: customRuleRef.current,
+            teamId: p.localTeamId,
+          } satisfies ClientToServerMsg),
+        );
+      };
+
+      ws.onmessage = (event) => {
+        let msg: ServerToClientMsg;
+        try {
+          msg = JSON.parse(event.data);
+        } catch {
+          return;
+        }
+        handleServerMsgRef.current(msg);
       };
 
       ws.onclose = () => {
         setWsConnected(false);
-        if (!closedByCleanup) {
-          reconnectTimer = window.setTimeout(connect, 1500);
+        if (closedByCleanup) return;
+        if (!didOpenThisSocket) {
+          failedOpenCount += 1;
         }
+        if ((!everOpened && failedOpenCount >= 2) || failedOpenCount >= 4) {
+          enterLocalOfflineFallback();
+          return;
+        }
+        reconnectTimer = window.setTimeout(connect, 1500);
       };
     };
 
@@ -848,8 +1107,10 @@ export default function App() {
       closedByCleanup = true;
       clearTimeout(reconnectTimer);
       wsRef.current?.close();
+      localMatchRef.current?.dispose();
+      localMatchRef.current = null;
     };
-  }, [fetchPublicRooms, pushMissionDelta, showNotice]);
+  }, [ensureLocalHost, fetchLeaderboard]);
 
   // 1-second survival time ticker while alive in match (excluding warmup plaza)
   useEffect(() => {
@@ -960,7 +1221,9 @@ export default function App() {
     const extracted = urlMatch ? urlMatch[1] : code;
     const clean = extracted.toUpperCase().replace(/[^A-Z0-9-]/g, '').slice(0, 12) || 'SAHA-1';
     setRoomInput(clean);
-    window.history.replaceState(null, '', `?room=${encodeURIComponent(clean)}`);
+    if (window.location.protocol !== 'file:') {
+      window.history.replaceState(null, '', `?room=${encodeURIComponent(clean)}`);
+    }
     sendWs({
       type: 'join_room',
       roomCode: clean,
@@ -988,9 +1251,16 @@ export default function App() {
     tacticalAudio.unlock();
     resetPreviewGear();
     const randomCode = `SAHA-${Math.floor(1000 + Math.random() * 9000)}`;
+    if (!wsRef.current || wsRef.current.readyState !== WebSocket.OPEN) {
+      setRoomInput(randomCode);
+      sendWs({ type: 'start_match' });
+      return;
+    }
     pendingAutoStartRef.current = true;
     setRoomInput(randomCode);
-    window.history.replaceState(null, '', `?room=${encodeURIComponent(randomCode)}`);
+    if (window.location.protocol !== 'file:') {
+      window.history.replaceState(null, '', `?room=${encodeURIComponent(randomCode)}`);
+    }
     sendWs({
       type: 'join_room',
       roomCode: randomCode,
@@ -1158,6 +1428,118 @@ export default function App() {
     engineRef.current?.triggerVirtualArmor();
   }, []);
 
+  const handleSendQuickChat = useCallback(
+    (presetId: QuickChatPresetId) => {
+      setQuickChatOpen(false);
+      quickChatHighlightedRef.current = null;
+      sendWs({ type: 'quick_chat', presetId });
+    },
+    [sendWs],
+  );
+
+  const handleCloseQuickChat = useCallback(() => {
+    setQuickChatOpen(false);
+    quickChatHighlightedRef.current = null;
+  }, []);
+
+  const handleOpenQuickChat = useCallback(() => {
+    if (phaseRef.current !== 'playing') return;
+    tacticalAudio.unlock();
+    setQuickChatOpen(true);
+  }, []);
+
+  useEffect(() => {
+    engineRef.current?.setInputBlockedForWheel(quickChatOpen && phase === 'playing' && !paused);
+  }, [paused, phase, quickChatOpen]);
+
+  useEffect(() => {
+    if (phase !== 'playing' || paused) {
+      setQuickChatOpen(false);
+      return;
+    }
+
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (document.activeElement && ['INPUT', 'TEXTAREA'].includes(document.activeElement.tagName)) {
+        return;
+      }
+      if (e.repeat) return;
+
+      if (e.code === 'KeyB') {
+        if (quickChatOpenRef.current) {
+          setQuickChatOpen(false);
+        } else {
+          tacticalAudio.unlock();
+          quickChatHoldStartRef.current = performance.now();
+          setQuickChatOpen(true);
+        }
+        return;
+      }
+
+      if (e.code === 'KeyY') {
+        tacticalAudio.unlock();
+        quickChatHoldStartRef.current = 0;
+        setQuickChatOpen((prev) => !prev);
+        return;
+      }
+
+      if (!quickChatOpenRef.current) return;
+
+      if (e.code === 'Escape') {
+        e.preventDefault();
+        setQuickChatOpen(false);
+        return;
+      }
+
+      if (e.code === 'Enter' || e.code === 'Space') {
+        e.preventDefault();
+        const highlighted = quickChatHighlightedRef.current;
+        if (highlighted) handleSendQuickChat(highlighted);
+        else setQuickChatOpen(false);
+        return;
+      }
+
+      if (e.code.startsWith('Digit')) {
+        const idx = Number(e.code.slice('Digit'.length)) - 1;
+        if (idx >= 0 && idx < QUICK_CHAT_PRESETS.length) {
+          e.preventDefault();
+          handleSendQuickChat(QUICK_CHAT_PRESETS[idx].id);
+        }
+      }
+    };
+
+    const onKeyUp = (e: KeyboardEvent) => {
+      if (e.code === 'KeyB' && quickChatOpenRef.current && quickChatHoldStartRef.current > 0) {
+        const heldMs = performance.now() - quickChatHoldStartRef.current;
+        const highlighted = quickChatHighlightedRef.current;
+        quickChatHoldStartRef.current = 0;
+        if (highlighted) {
+          handleSendQuickChat(highlighted);
+        } else if (heldMs > 230) {
+          setQuickChatOpen(false);
+        }
+      }
+    };
+
+    window.addEventListener('keydown', onKeyDown);
+    window.addEventListener('keyup', onKeyUp);
+    return () => {
+      window.removeEventListener('keydown', onKeyDown);
+      window.removeEventListener('keyup', onKeyUp);
+    };
+  }, [handleSendQuickChat, paused, phase]);
+
+  useEffect(() => {
+    if (quickChatFeed.length === 0) return;
+    const timer = window.setInterval(() => {
+      const cutoff = Date.now() - 12000;
+      setQuickChatFeed((prev) => {
+        const next = prev.filter((m) => m.timestamp > cutoff);
+        return next.length === prev.length ? prev : next;
+      });
+    }, 2000);
+    return () => window.clearInterval(timer);
+  }, [quickChatFeed.length]);
+
   return (
     <div className="relative w-screen h-[100dvh] overflow-hidden bg-[#0b0e12]">
       {/* Isolated WebGL Mount Container — React state never tears down the canvas */}
@@ -1206,6 +1588,7 @@ export default function App() {
           effectiveIsMobile={effectiveIsMobile}
           onUpdateControlSettings={handleUpdateControlSettings}
           wsConnected={wsConnected}
+          offlineMode={offlineMode}
           leaderboardEntries={leaderboardEntries}
           leaderboardLoading={leaderboardLoading}
           leaderboardError={leaderboardError}
@@ -1269,6 +1652,7 @@ export default function App() {
             engineRef.current?.requestPointerLock();
           }}
           onPauseOpen={() => {
+            setQuickChatOpen(false);
             engineRef.current?.releasePointerLock();
             setPaused(true);
           }}
@@ -1277,9 +1661,11 @@ export default function App() {
           onReturnLobby={() => {
             engineRef.current?.releasePointerLock();
             setPaused(false);
+            setQuickChatOpen(false);
             resetPreviewGear();
             inWarmupRef.current = false;
             setKillFeed([]);
+            setQuickChatFeed([]);
             setActiveEffects([]);
             setRecallTowers([]);
             setVehicleAlert(null);
@@ -1301,6 +1687,12 @@ export default function App() {
           }}
           onRestartMatch={handleStartMatch}
           onNewMatchRoom={handleNewMatchRoom}
+          quickChatFeed={quickChatFeed}
+          quickChatOpen={quickChatOpen}
+          quickChatHighlightedRef={quickChatHighlightedRef}
+          onOpenQuickChat={handleOpenQuickChat}
+          onCloseQuickChat={handleCloseQuickChat}
+          onSendQuickChat={handleSendQuickChat}
         />
       )}
     </div>

@@ -161,6 +161,11 @@ interface SparkEffect {
 const _vec3A = new THREE.Vector3();
 const _vec3B = new THREE.Vector3();
 const _vec3C = new THREE.Vector3();
+const _arcDummy = new THREE.Object3D();
+const _arcColor = new THREE.Color();
+
+const MAX_THROW_ARC_STEPS = 72;
+const MAX_THROW_ARC_DOTS = 26;
 
 function buildDefaultAmmoMap(mult: number): Record<WeaponId, number> {
   const rec = {} as Record<WeaponId, number>;
@@ -348,6 +353,7 @@ export class GameEngine {
   private lobbyOrbitTargetYaw = 0.35;
   private pointerLocked = false;
   private touchControlsActive = false;
+  private inputBlockedForWheel = false;
   private pcAutoSprint = false;
   private virtualMoveX = 0;
   private virtualMoveY = 0;
@@ -379,6 +385,23 @@ export class GameEngine {
   private victoryWalkProgress = 0;
   private tracers: TracerEffect[] = [];
   private sparks: SparkEffect[] = [];
+
+  private throwArcGroup: THREE.Group;
+  private throwArcLine: THREE.Line;
+  private throwArcLineMaterial: THREE.LineDashedMaterial;
+  private throwArcDots: THREE.InstancedMesh;
+  private throwArcDotMaterial: THREE.MeshBasicMaterial;
+  private throwArcImpactGroup: THREE.Group;
+  private throwArcCenterDot: THREE.Mesh;
+  private throwArcInnerRing: THREE.Mesh;
+  private throwArcAreaRing: THREE.Mesh;
+  private throwArcAreaFill: THREE.Mesh;
+  private throwArcImpactMat: THREE.MeshBasicMaterial;
+  private throwArcAreaMat: THREE.MeshBasicMaterial;
+  private throwArcFillMat: THREE.MeshBasicMaterial;
+  private throwArcPoints = new Float32Array(MAX_THROW_ARC_STEPS * 3);
+  private throwArcSimBuffer = new Float32Array(MAX_THROW_ARC_STEPS * 3);
+  private throwArcLastKind: ThrowableKind | null = null;
 
   private playersList: CombatantSnapshot[] = [];
   private lootList: LootItemState[] = [];
@@ -496,6 +519,100 @@ export class GameEngine {
     );
     this.scene.add(this.localRig.root);
 
+    // Pre-allocated 3D throwable trajectory arc + ground impact indicator (zero per-frame allocations)
+    this.throwArcGroup = new THREE.Group();
+    this.throwArcGroup.visible = false;
+
+    const arcGeo = new THREE.BufferGeometry();
+    arcGeo.setAttribute('position', new THREE.BufferAttribute(this.throwArcPoints, 3));
+    arcGeo.setDrawRange(0, 0);
+    this.throwArcLineMaterial = new THREE.LineDashedMaterial({
+      color: '#f59e0b',
+      dashSize: 0.6,
+      gapSize: 0.3,
+      transparent: true,
+      opacity: 0.9,
+      depthWrite: false,
+    });
+    this.throwArcLine = new THREE.Line(arcGeo, this.throwArcLineMaterial);
+    this.throwArcLine.frustumCulled = false;
+    this.throwArcLine.renderOrder = 4;
+    this.throwArcGroup.add(this.throwArcLine);
+
+    const dotGeo = new THREE.SphereGeometry(0.085, 8, 6);
+    this.throwArcDotMaterial = new THREE.MeshBasicMaterial({
+      color: '#f59e0b',
+      transparent: true,
+      opacity: 0.92,
+      depthWrite: false,
+    });
+    this.throwArcDots = new THREE.InstancedMesh(dotGeo, this.throwArcDotMaterial, MAX_THROW_ARC_DOTS);
+    this.throwArcDots.frustumCulled = false;
+    this.throwArcDots.count = 0;
+    this.throwArcDots.renderOrder = 5;
+    this.throwArcGroup.add(this.throwArcDots);
+
+    this.throwArcImpactGroup = new THREE.Group();
+    this.throwArcImpactMat = new THREE.MeshBasicMaterial({
+      color: '#f59e0b',
+      transparent: true,
+      opacity: 0.92,
+      side: THREE.DoubleSide,
+      depthWrite: false,
+      polygonOffset: true,
+      polygonOffsetFactor: -1,
+      polygonOffsetUnits: -1,
+    });
+    this.throwArcAreaMat = new THREE.MeshBasicMaterial({
+      color: '#f59e0b',
+      transparent: true,
+      opacity: 0.45,
+      side: THREE.DoubleSide,
+      depthWrite: false,
+      polygonOffset: true,
+      polygonOffsetFactor: -1,
+      polygonOffsetUnits: -1,
+    });
+    this.throwArcFillMat = new THREE.MeshBasicMaterial({
+      color: '#f59e0b',
+      transparent: true,
+      opacity: 0.13,
+      side: THREE.DoubleSide,
+      depthWrite: false,
+      polygonOffset: true,
+      polygonOffsetFactor: -1,
+      polygonOffsetUnits: -1,
+    });
+
+    const centerDotGeo = new THREE.CircleGeometry(0.24, 24);
+    centerDotGeo.rotateX(-Math.PI / 2);
+    this.throwArcCenterDot = new THREE.Mesh(centerDotGeo, this.throwArcImpactMat);
+    this.throwArcCenterDot.renderOrder = 4;
+
+    const innerRingGeo = new THREE.RingGeometry(0.46, 0.64, 32);
+    innerRingGeo.rotateX(-Math.PI / 2);
+    this.throwArcInnerRing = new THREE.Mesh(innerRingGeo, this.throwArcImpactMat);
+    this.throwArcInnerRing.renderOrder = 4;
+
+    const areaRingGeo = new THREE.RingGeometry(0.955, 1.0, 48);
+    areaRingGeo.rotateX(-Math.PI / 2);
+    this.throwArcAreaRing = new THREE.Mesh(areaRingGeo, this.throwArcAreaMat);
+    this.throwArcAreaRing.renderOrder = 3;
+
+    const areaFillGeo = new THREE.CircleGeometry(1.0, 48);
+    areaFillGeo.rotateX(-Math.PI / 2);
+    this.throwArcAreaFill = new THREE.Mesh(areaFillGeo, this.throwArcFillMat);
+    this.throwArcAreaFill.renderOrder = 2;
+
+    this.throwArcImpactGroup.add(
+      this.throwArcAreaFill,
+      this.throwArcAreaRing,
+      this.throwArcInnerRing,
+      this.throwArcCenterDot,
+    );
+    this.throwArcGroup.add(this.throwArcImpactGroup);
+    this.scene.add(this.throwArcGroup);
+
     if (!this.isSoftwareGl) {
       this.renderer.compile(this.scene, this.camera);
     }
@@ -587,6 +704,7 @@ export class GameEngine {
       return;
     }
     if (this.phase !== 'playing' || !this.alive) return;
+    if (this.inputBlockedForWheel) return;
 
     if (!this.touchControlsActive && !this.pointerLocked && this.renderer.domElement.requestPointerLock) {
       try {
@@ -635,6 +753,7 @@ export class GameEngine {
       return;
     }
     if (this.phase !== 'playing') return;
+    if (this.inputBlockedForWheel) return;
     if (!this.pointerLocked && !this.dragAiming) return;
 
     const zoomX = this.getActiveScopeZoomX();
@@ -693,6 +812,7 @@ export class GameEngine {
     }
     this.keys[e.code] = true;
 
+    if (this.inputBlockedForWheel) return;
     if (e.code === 'Escape' && this.phase === 'playing') {
       if (document.pointerLockElement) document.exitPointerLock();
       this.callbacks.onPauseRequest();
@@ -880,6 +1000,15 @@ export class GameEngine {
     }
   }
 
+  public setInputBlockedForWheel(blocked: boolean) {
+    this.inputBlockedForWheel = blocked;
+    if (blocked) {
+      this.firingHeld = false;
+      this.adsHeld = false;
+      this.dragAiming = false;
+    }
+  }
+
   public setPcAutoSprint(enabled: boolean) {
     this.pcAutoSprint = enabled;
   }
@@ -900,7 +1029,7 @@ export class GameEngine {
       this.lobbyOrbitTargetYaw -= dx * 0.008;
       return;
     }
-    if (this.phase !== 'playing') return;
+    if (this.phase !== 'playing' || this.inputBlockedForWheel) return;
     const zoomX = this.getActiveScopeZoomX();
     const sensMult = this.adsHeld && this.alive && !this.knocked ? (zoomX >= 6 ? 0.28 : zoomX >= 4 ? 0.42 : 0.65) : 1.0;
     this.yaw -= dx * 0.0042 * sensMult;
@@ -1191,6 +1320,7 @@ export class GameEngine {
     weaponSkinId?: SkinId,
   ) {
     this.phase = 'lobby';
+    this.throwArcGroup.visible = false;
     this.clearVictoryRigs();
     this.localOutfitId = outfitId;
     if (helmetId) this.localHelmetId = helmetId;
@@ -1272,6 +1402,7 @@ export class GameEngine {
   // PUBG-Style Cinematic End-Game Squad Walk-Up Showcase ("صمنيل") facing the camera on both Win & Loss!
   public setVictoryShowcase(squadMembers: CombatantSnapshot[], _isVictory = true) {
     this.phase = 'finished';
+    this.throwArcGroup.visible = false;
     this.adsHeld = false;
     this.firingHeld = false;
     this.releasePointerLock();
@@ -1325,6 +1456,7 @@ export class GameEngine {
     warmupRemainingSec?: number,
   ) {
     this.phase = 'playing';
+    this.throwArcGroup.visible = false;
     this.clearVictoryRigs();
     this.lastLobbySquadSig = '';
     this.knownEffectIds.clear();
@@ -2555,10 +2687,186 @@ export class GameEngine {
     this.sunLight.position.set(targetX + 50, 78, targetZ + 40);
     this.sunLight.target.position.set(targetX, targetY, targetZ);
 
+    this.updateThrowArcIndicator();
+
     if (now - this.lastHudEmit >= 80) {
       this.lastHudEmit = now;
       this.emitHud(false);
     }
+  }
+
+  private updateThrowArcIndicator() {
+    const activeKind = this.activeSlot !== 'weapon' ? this.activeSlot : null;
+    const activeCount =
+      activeKind === 'grenade'
+        ? this.grenades
+        : activeKind === 'smoke'
+        ? this.smokes
+        : activeKind === 'molotov'
+        ? this.molotovs
+        : 0;
+
+    if (
+      this.phase !== 'playing' ||
+      !this.alive ||
+      this.knocked ||
+      this.localVehicleId ||
+      !activeKind ||
+      activeCount <= 0
+    ) {
+      this.throwArcGroup.visible = false;
+      return;
+    }
+
+    if (this.throwArcLastKind !== activeKind) {
+      this.throwArcLastKind = activeKind;
+      const colorHex =
+        activeKind === 'molotov'
+          ? '#f97316'
+          : activeKind === 'smoke'
+          ? '#38bdf8'
+          : '#f59e0b';
+      _arcColor.set(colorHex);
+      this.throwArcLineMaterial.color.copy(_arcColor);
+      this.throwArcDotMaterial.color.copy(_arcColor);
+      this.throwArcImpactMat.color.copy(_arcColor);
+      this.throwArcAreaMat.color.copy(_arcColor);
+      this.throwArcFillMat.color.copy(_arcColor);
+    }
+
+    // Match tryThrowActive + server.ts / localMatch.ts exact throw launch physics
+    this.camera.updateMatrixWorld();
+    const eyeY = this.py + (this.crouching ? 1.15 : 1.5);
+    this.camera.getWorldDirection(_vec3C);
+    _vec3C.y += 0.22;
+    _vec3C.normalize();
+
+    const speed = activeKind === 'molotov' ? 21 : 23;
+    let simX = this.px;
+    let simY = eyeY;
+    let simZ = this.pz;
+    let svx = _vec3C.x * speed;
+    let svy = _vec3C.y * speed + 4.8;
+    let svz = _vec3C.z * speed;
+
+    const stepDt = 0.04;
+    let simCount = 0;
+    let bounces = 0;
+    let landX = simX;
+    let landY = surfaceHeightAt(simX, simZ, simY, this.matchMode);
+    let landZ = simZ;
+    let landed = false;
+
+    this.throwArcSimBuffer[0] = simX;
+    this.throwArcSimBuffer[1] = simY - 0.08;
+    this.throwArcSimBuffer[2] = simZ;
+    simCount = 1;
+
+    for (let step = 1; step < MAX_THROW_ARC_STEPS; step++) {
+      svy -= 14.5 * stepDt;
+      const nx = simX + svx * stepDt;
+      const ny = simY + svy * stepDt;
+      const nz = simZ + svz * stepDt;
+
+      const clamped = resolveMovementCollisions(nx, nz, ny, 0.25, this.matchMode);
+      if (Math.abs(clamped.x - nx) > 0.01) svx *= -0.45;
+      if (Math.abs(clamped.z - nz) > 0.01) svz *= -0.45;
+      simX = clamped.x;
+      simZ = clamped.z;
+
+      const floorY = surfaceHeightAt(simX, simZ, ny, this.matchMode);
+      if (ny <= floorY + 0.14) {
+        simY = floorY + 0.14;
+        const idx = simCount * 3;
+        this.throwArcSimBuffer[idx] = simX;
+        this.throwArcSimBuffer[idx + 1] = simY;
+        this.throwArcSimBuffer[idx + 2] = simZ;
+        simCount++;
+
+        if (activeKind === 'molotov' || activeKind === 'smoke') {
+          landX = simX;
+          landY = floorY;
+          landZ = simZ;
+          landed = true;
+          break;
+        } else {
+          bounces += 1;
+          svy = Math.abs(svy) * 0.36;
+          svx *= 0.65;
+          svz *= 0.65;
+          if (bounces >= 2 || (Math.hypot(svx, svz) < 1.3 && svy < 0.9)) {
+            landX = simX;
+            landY = floorY;
+            landZ = simZ;
+            landed = true;
+            break;
+          }
+        }
+      } else {
+        simY = ny;
+        const idx = simCount * 3;
+        this.throwArcSimBuffer[idx] = simX;
+        this.throwArcSimBuffer[idx + 1] = simY;
+        this.throwArcSimBuffer[idx + 2] = simZ;
+        simCount++;
+      }
+    }
+
+    if (!landed && simCount > 0) {
+      landX = simX;
+      landY = surfaceHeightAt(simX, simZ, simY, this.matchMode);
+      landZ = simZ;
+    }
+
+    // Start visible arc slightly ahead of the player's camera so beads never block center view
+    const startIdx = simCount > 4 ? 2 : 0;
+    const drawCount = Math.max(0, simCount - startIdx);
+    for (let i = 0; i < drawCount; i++) {
+      const src = (startIdx + i) * 3;
+      const dst = i * 3;
+      this.throwArcPoints[dst] = this.throwArcSimBuffer[src];
+      this.throwArcPoints[dst + 1] = this.throwArcSimBuffer[src + 1];
+      this.throwArcPoints[dst + 2] = this.throwArcSimBuffer[src + 2];
+    }
+
+    const posAttr = this.throwArcLine.geometry.getAttribute('position') as THREE.BufferAttribute;
+    posAttr.needsUpdate = true;
+    this.throwArcLine.geometry.setDrawRange(0, drawCount);
+    if (drawCount >= 2) {
+      this.throwArcLine.computeLineDistances();
+    }
+
+    // Place instanced glowing beads along the simulated arc
+    const dotCount = drawCount >= 2 ? Math.min(MAX_THROW_ARC_DOTS, drawCount) : 0;
+    for (let d = 0; d < dotCount; d++) {
+      const t = dotCount <= 1 ? 1 : d / (dotCount - 1);
+      const floatIdx = t * (drawCount - 1);
+      const i0 = Math.floor(floatIdx);
+      const i1 = Math.min(drawCount - 1, i0 + 1);
+      const alpha = floatIdx - i0;
+      const b0 = i0 * 3;
+      const b1 = i1 * 3;
+      const px = this.throwArcPoints[b0] + (this.throwArcPoints[b1] - this.throwArcPoints[b0]) * alpha;
+      const py = this.throwArcPoints[b0 + 1] + (this.throwArcPoints[b1 + 1] - this.throwArcPoints[b0 + 1]) * alpha;
+      const pz = this.throwArcPoints[b0 + 2] + (this.throwArcPoints[b1 + 2] - this.throwArcPoints[b0 + 2]) * alpha;
+      _arcDummy.position.set(px, py, pz);
+      const beadScale = 0.78 + t * 0.42;
+      _arcDummy.scale.setScalar(beadScale);
+      _arcDummy.updateMatrix();
+      this.throwArcDots.setMatrixAt(d, _arcDummy.matrix);
+    }
+    this.throwArcDots.count = dotCount;
+    this.throwArcDots.instanceMatrix.needsUpdate = true;
+
+    // Position landing target & blast/burn/smoke zone rings slightly above surface to avoid Z-fighting
+    this.throwArcImpactGroup.position.set(landX, landY + 0.05, landZ);
+    const ringPulse = 1 + Math.sin(this.elapsed * 6.5) * 0.1;
+    this.throwArcInnerRing.scale.setScalar(ringPulse);
+    const areaRadius = activeKind === 'grenade' ? 5.5 : 7.5;
+    this.throwArcAreaRing.scale.setScalar(areaRadius);
+    this.throwArcAreaFill.scale.setScalar(areaRadius);
+
+    this.throwArcGroup.visible = true;
   }
 
   private updateFX(dt: number) {
@@ -2671,6 +2979,17 @@ export class GameEngine {
     clearTimeout(this.frameId);
     this.unbindEvents();
     this.releasePointerLock();
+    this.throwArcLine.geometry.dispose();
+    this.throwArcLineMaterial.dispose();
+    this.throwArcDots.geometry.dispose();
+    this.throwArcDotMaterial.dispose();
+    this.throwArcCenterDot.geometry.dispose();
+    this.throwArcInnerRing.geometry.dispose();
+    this.throwArcAreaRing.geometry.dispose();
+    this.throwArcAreaFill.geometry.dispose();
+    this.throwArcImpactMat.dispose();
+    this.throwArcAreaMat.dispose();
+    this.throwArcFillMat.dispose();
     this.renderer.dispose();
     if (this.renderer.domElement.parentNode === this.container) {
       this.container.removeChild(this.renderer.domElement);

@@ -30,6 +30,9 @@ import {
   OUTFITS,
   OutfitId,
   PublicRoomSummary,
+  QUICK_CHAT_PRESETS,
+  QuickChatMessage,
+  QuickChatPresetId,
   RecallTowerState,
   RoomPhase,
   RoomStatePayload,
@@ -187,6 +190,7 @@ const VALID_SKINS = new Set<SkinId>(SKINS.map((s) => s.id));
 const VALID_WEAPONS = new Set<WeaponId>(WEAPON_IDS);
 const VALID_MODES = new Set<MatchMode>(['tdm', 'quad_squad', 'duel_1v1', 'br_classic', 'br_100', 'custom_room']);
 const VALID_THROWABLES = new Set<ThrowableKind>(['grenade', 'smoke', 'molotov']);
+const QUICK_CHAT_MAP = new Map(QUICK_CHAT_PRESETS.map((p) => [p.id, p]));
 
 function createAmmoReserveMap(mult = 4): Record<WeaponId, number> {
   const map = {} as Record<WeaponId, number>;
@@ -215,6 +219,7 @@ interface ServerCombatant extends CombatantSnapshot {
   lastBurnNoticeAt: number;
   lastRoadkillAt: number;
   lastVehicleToggleAt: number;
+  lastQuickChatAt?: number;
   lastKnockedById: string | null;
   recentDamagers: Map<string, number>;
   revivingStartedAt: number;
@@ -346,7 +351,7 @@ function isRoomRespawnEnabled(room: GameRoom): boolean {
 }
 
 function getRoomDurationSec(room: GameRoom): number {
-  if (room.mode === 'custom_room') return room.customRule === 'respawn' ? 120 : 0;
+  if (room.mode === 'custom_room') return room.customRule === 'respawn' ? 300 : 0;
   return MODE_CONFIGS[room.mode].durationSec;
 }
 
@@ -3325,6 +3330,33 @@ async function bootstrap() {
             timestamp: Date.now(),
           },
         });
+      } else if (msg.type === 'quick_chat') {
+        if (currentRoom.phase !== 'playing') return;
+        if (typeof msg.presetId !== 'string') return;
+        const preset = QUICK_CHAT_MAP.get(msg.presetId as QuickChatPresetId);
+        if (!preset) return;
+        const now = Date.now();
+        if (now - (player.lastQuickChatAt || 0) < 900) return;
+        player.lastQuickChatAt = now;
+
+        const chatMsg: QuickChatMessage = {
+          id: `qc_${now}_${Math.random().toString(36).slice(2, 6)}`,
+          senderId: player.id,
+          senderName: player.name,
+          avatarId: player.avatarId,
+          customAvatarData: player.customAvatarData,
+          teamId: player.teamId,
+          presetId: preset.id,
+          textAr: preset.textAr,
+          category: preset.category,
+          timestamp: now,
+        };
+
+        for (const member of currentRoom.combatants.values()) {
+          if (!member.isBot && member.teamId === player.teamId) {
+            sendMsg(member.ws, { type: 'quick_chat_msg', msg: chatMsg });
+          }
+        }
       }
     });
 

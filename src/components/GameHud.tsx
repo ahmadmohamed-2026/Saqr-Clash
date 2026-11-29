@@ -12,6 +12,7 @@ import {
   Heart,
   HeartHandshake,
   MapPin,
+  MessageSquare,
   Monitor,
   Music,
   Pause,
@@ -41,6 +42,8 @@ import {
   LootKind,
   MODE_CONFIGS,
   MatchMode,
+  QuickChatMessage,
+  QuickChatPresetId,
   RecallTowerState,
   RoomPhase,
   TEAM_COLORS,
@@ -52,6 +55,7 @@ import {
 import { ActiveEquipmentSlot, HudSnapshot } from '../game/GameEngine';
 import { AvatarBadge } from './AvatarBadge';
 import { Minimap } from './Minimap';
+import { QuickChatWheel } from './QuickChatWheel';
 import { TouchControlsOverlay } from './TouchControlsOverlay';
 
 interface GameHudProps {
@@ -113,6 +117,12 @@ interface GameHudProps {
   onReturnLobby: () => void;
   onRestartMatch: () => void;
   onNewMatchRoom: () => void;
+  quickChatFeed: QuickChatMessage[];
+  quickChatOpen: boolean;
+  quickChatHighlightedRef: React.MutableRefObject<QuickChatPresetId | null>;
+  onOpenQuickChat: () => void;
+  onCloseQuickChat: () => void;
+  onSendQuickChat: (presetId: QuickChatPresetId) => void;
 }
 
 function getLootLabelAr(kind: LootKind): string {
@@ -195,6 +205,12 @@ export const GameHud: React.FC<GameHudProps> = ({
   onReturnLobby,
   onRestartMatch,
   onNewMatchRoom,
+  quickChatFeed,
+  quickChatOpen,
+  quickChatHighlightedRef,
+  onOpenQuickChat,
+  onCloseQuickChat,
+  onSendQuickChat,
 }) => {
   const [sendingCheer, setSendingCheer] = useState(false);
 
@@ -203,7 +219,7 @@ export const GameHud: React.FC<GameHudProps> = ({
   const effectiveRespawnEnabled =
     matchMode === 'custom_room' ? customRule === 'respawn' : modeCfg.respawnEnabled;
   const effectiveDurationSec =
-    matchMode === 'custom_room' ? (customRule === 'respawn' ? 120 : 0) : modeCfg.durationSec;
+    matchMode === 'custom_room' ? (customRule === 'respawn' ? 300 : 0) : modeCfg.durationSec;
 
   const squadmates = players
     .filter((p) => p.id !== localId && p.teamId === localTeamId)
@@ -421,6 +437,18 @@ export const GameHud: React.FC<GameHudProps> = ({
           onInteract={onInteract}
           onToggleVehicle={onToggleVehicle}
           onSelectSlot={onSelectSlot}
+          onOpenQuickChat={onOpenQuickChat}
+        />
+      )}
+
+      {/* Quick Chat Wheel (عجلة التواصل السريع) */}
+      {phase === 'playing' && !paused && (
+        <QuickChatWheel
+          open={quickChatOpen}
+          effectiveIsMobile={effectiveIsMobile}
+          highlightedRef={quickChatHighlightedRef}
+          onSelect={onSendQuickChat}
+          onClose={onCloseQuickChat}
         />
       )}
       {/* Damage Vignette Flash */}
@@ -852,6 +880,73 @@ export const GameHud: React.FC<GameHudProps> = ({
       {recallNotice && (
         <div className="fixed top-24 left-1/2 -translate-x-1/2 bg-cyan-950/95 border border-cyan-400/70 text-cyan-200 px-4 py-1.5 rounded-lg text-xs font-extrabold shadow-xl z-30">
           {recallNotice}
+        </div>
+      )}
+
+      {/* Mini Team Quick Chat Log + Quick Chat Trigger */}
+      {phase === 'playing' && !paused && (
+        <div className="fixed left-3 sm:left-4 bottom-[14.5rem] sm:bottom-24 z-20 flex flex-col items-start gap-1.5 max-w-[235px] sm:max-w-[295px] pointer-events-none">
+          {quickChatFeed.length > 0 && (
+            <div className="w-full space-y-1">
+              {quickChatFeed.slice(0, 4).map((msg) => {
+                const badgeBorder =
+                  msg.category === 'alert'
+                    ? 'border-rose-400/60'
+                    : msg.category === 'supply'
+                    ? 'border-amber-400/60'
+                    : msg.category === 'social'
+                    ? 'border-violet-400/60'
+                    : 'border-cyan-400/60';
+                const textColor =
+                  msg.category === 'alert'
+                    ? 'text-rose-200'
+                    : msg.category === 'supply'
+                    ? 'text-amber-200'
+                    : msg.category === 'social'
+                    ? 'text-violet-200'
+                    : 'text-cyan-200';
+                return (
+                  <div
+                    key={msg.id}
+                    className={`bg-[#0c1015]/88 border ${badgeBorder} rounded-lg px-2.5 py-1.5 flex items-center gap-2 shadow-lg backdrop-blur-sm`}
+                  >
+                    <AvatarBadge
+                      avatarId={msg.avatarId}
+                      customAvatarData={msg.customAvatarData}
+                      size="xs"
+                    />
+                    <div className="min-w-0 flex-1 text-right">
+                      <div className="flex items-center gap-1.5 text-[10px]">
+                        <span
+                          className={`font-bold truncate ${
+                            msg.senderId === localId ? 'text-amber-300' : 'text-cyan-300'
+                          }`}
+                        >
+                          {msg.senderName}
+                        </span>
+                        <Radio className="w-2.5 h-2.5 text-slate-400 shrink-0" />
+                      </div>
+                      <div className={`text-[11px] font-extrabold leading-snug ${textColor}`}>
+                        {msg.textAr}
+                      </div>
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          )}
+
+          {!effectiveIsMobile && hud.alive && (
+            <button
+              type="button"
+              onClick={onOpenQuickChat}
+              className="pointer-events-auto flex items-center gap-1.5 bg-[#0c1015]/84 hover:bg-[#141b24] border border-cyan-400/35 rounded-lg px-2.5 py-1 text-[11px] font-bold text-cyan-200 shadow cursor-pointer"
+              title="فتح عجلة التواصل السريع"
+            >
+              <MessageSquare className="w-3.5 h-3.5 text-cyan-400" />
+              <span>تواصل [B / Y]</span>
+            </button>
+          )}
         </div>
       )}
 

@@ -7,24 +7,26 @@ import {VitePWA} from 'vite-plugin-pwa';
 
 export default defineConfig(() => {
   return {
+    base: './',
     plugins: [
       react(),
       tailwindcss(),
       VitePWA({
+        injectRegister: null,
         registerType: 'autoUpdate',
         includeAssets: ['icon.svg', 'apple-touch-icon.png'],
         manifest: {
           name: 'الساحة',
           short_name: 'الساحة',
-          description: 'الساحة — لعبة حرب وباتل رويال ثلاثية الأبعاد أونلاين مع خريطة 100 لاعب وسيارات وأسلحة متنوعة.',
+          description: 'الساحة — لعبة حرب وباتل رويال ثلاثية الأبعاد أونلاين مع خريطة 50 لاعب وسيارات وأسلحة متنوعة.',
           theme_color: '#0b0e12',
           background_color: '#0b0e12',
           display: 'standalone',
           orientation: 'landscape-primary',
           dir: 'rtl',
           lang: 'ar',
-          start_url: '/',
-          scope: '/',
+          start_url: './',
+          scope: './',
           icons: [
             {
               src: 'pwa-192x192.png',
