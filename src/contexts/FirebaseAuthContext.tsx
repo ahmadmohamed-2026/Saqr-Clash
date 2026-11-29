@@ -80,6 +80,8 @@ export type InventoryItemType = 'outfit' | 'helmet' | 'armor' | 'skin';
 interface FirebaseAuthContextValue {
   user: User | null;
   isOfflineSession: boolean;
+  isPhoneSession: boolean;
+  phoneAccountLabel: string;
   authLoading: boolean;
   profile: UserProfileDoc | null;
   profileLoading: boolean;
@@ -89,6 +91,8 @@ interface FirebaseAuthContextValue {
   phoneOtpTarget: string;
   clearAuthError: () => void;
   enterOfflineMode: (initialName?: string, markConfirmed?: boolean) => void;
+  registerWithPhoneDirect: (name: string, phoneE164: string, password: string) => Promise<boolean>;
+  loginWithPhoneDirect: (phoneE164: string, password: string) => Promise<boolean>;
   signUpWithEmail: (name: string, email: string, password: string) => Promise<void>;
   signInWithEmail: (email: string, password: string) => Promise<void>;
   sendPhoneOtp: (phoneE164: string, recaptchaContainer: HTMLElement | string, initialName?: string) => Promise<boolean>;
@@ -283,21 +287,22 @@ function mapAuthErrorToArabic(err: unknown, providerLabel: string): string {
 const FirebaseAuthContext = createContext<FirebaseAuthContextValue | null>(null);
 
 export const FirebaseAuthProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
-  const initialOffline = isFileOrElectronRuntime() ? loadOfflineProfile() : null;
   const [user, setUser] = useState<User | null>(null);
-  const [isOfflineSession, setIsOfflineSession] = useState<boolean>(Boolean(initialOffline));
-  const [authLoading, setAuthLoading] = useState<boolean>(() => !isFileOrElectronRuntime() && !initialOffline);
-  const [profile, setProfile] = useState<UserProfileDoc | null>(() => initialOffline);
+  const [isOfflineSession, setIsOfflineSession] = useState<boolean>(false);
+  const [phoneToken, setPhoneToken] = useState<string | null>(null);
+  const [phoneAccountLabel, setPhoneAccountLabel] = useState<string>('');
+  const [authLoading, setAuthLoading] = useState<boolean>(() => !isFileOrElectronRuntime());
+  const [profile, setProfile] = useState<UserProfileDoc | null>(null);
   const [profileLoading, setProfileLoading] = useState<boolean>(false);
-  const [dbOwnedIds, setDbOwnedIds] = useState<Set<string>>(() =>
-    initialOffline ? loadOfflineInventory() : new Set(),
-  );
+  const [dbOwnedIds, setDbOwnedIds] = useState<Set<string>>(() => new Set());
   const [authError, setAuthError] = useState<string | null>(null);
   const [phoneOtpSent, setPhoneOtpSent] = useState<boolean>(false);
   const [phoneOtpTarget, setPhoneOtpTarget] = useState<string>('');
   const pendingSignupNameRef = useRef<string | null>(null);
   const recaptchaVerifierRef = useRef<RecaptchaVerifier | null>(null);
   const phoneConfirmationRef = useRef<ConfirmationResult | null>(null);
+  const phoneTokenRef = useRef<string | null>(null);
+  phoneTokenRef.current = phoneToken;
 
   const enterOfflineMode = useCallback((initialName?: string, markConfirmed = false) => {
     setAuthError(null);
@@ -311,6 +316,8 @@ export const FirebaseAuthProvider: React.FC<{ children: React.ReactNode }> = ({ 
       : createDefaultOfflineProfile(initialName, markConfirmed);
     saveOfflineProfile(nextProfile);
     setUser(null);
+    setPhoneToken(null);
+    setPhoneAccountLabel('');
     setIsOfflineSession(true);
     setAuthLoading(false);
     setProfileLoading(false);
@@ -338,8 +345,10 @@ export const FirebaseAuthProvider: React.FC<{ children: React.ReactNode }> = ({ 
       setAuthLoading(false);
       if (nextUser) {
         setIsOfflineSession(false);
+        setPhoneToken(null);
+        setPhoneAccountLabel('');
       } else {
-        setProfile((prev) => (isOfflineSession ? prev : null));
+        setProfile((prev) => (isOfflineSession || phoneTokenRef.current ? prev : null));
         setProfileLoading(false);
       }
     });
@@ -350,7 +359,7 @@ export const FirebaseAuthProvider: React.FC<{ children: React.ReactNode }> = ({ 
   }, [isOfflineSession]);
 
   useEffect(() => {
-    if (!user || isOfflineSession) return;
+    if (!user || isOfflineSession || phoneToken) return;
     let cancelled = false;
     setProfileLoading(true);
     const userPath = `users/${user.uid}`;
@@ -484,12 +493,113 @@ export const FirebaseAuthProvider: React.FC<{ children: React.ReactNode }> = ({ 
     setAuthError(null);
   }, []);
 
+  const registerWithPhoneDirect = useCallback(
+    async (name: string, phoneE164: string, password: string): Promise<boolean> => {
+      setAuthError(null);
+      const cleanName = name.replace(/[<>]/g, '').trim().slice(0, 24);
+      const cleanPhone = phoneE164.replace(/[\s()-]/g, '').trim();
+      if (cleanName.length < 2) {
+        setAuthError('يرجى إدخال الاسم في الساحة (حرفين على الأقل).');
+        return false;
+      }
+      if (!/^\+[1-9]\d{7,14}$/.test(cleanPhone)) {
+        setAuthError('يرجى إدخال رقم تليفون صحيح مع رمز الدولة (مثال: +201012345678).');
+        return false;
+      }
+      if (password.length < 6) {
+        setAuthError('كلمة المرور يجب أن تكون 6 أحرف أو أرقام على الأقل.');
+        return false;
+      }
+      if (isFileOrElectronRuntime() && !window.location.host) {
+        setAuthError('التشغيل من ملف محلي بدون سيرفر — اضغط على زر وضع الأوفلاين بالأسفل للعب ضد البوتات.');
+        return false;
+      }
+      try {
+        const res = await fetch('/api/auth/phone/register', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ name: cleanName, phone: cleanPhone, password }),
+        });
+        const data = (await res.json()) as {
+          error?: string;
+          token?: string;
+          phone?: string;
+          profile?: UserProfileDoc;
+          ownedIds?: string[];
+        };
+        if (!res.ok || !data.token || !data.profile) {
+          setAuthError(data.error || 'تعذر إنشاء الحساب برقم التليفون.');
+          return false;
+        }
+        setUser(null);
+        setIsOfflineSession(false);
+        setPhoneToken(data.token);
+        setPhoneAccountLabel(data.phone || cleanPhone);
+        setProfile(data.profile);
+        setDbOwnedIds(new Set(Array.isArray(data.ownedIds) ? data.ownedIds : []));
+        setProfileLoading(false);
+        setAuthLoading(false);
+        return true;
+      } catch {
+        setAuthError('تعذر الاتصال بسيرفر التسجيل. تأكد من الإنترنت أو جرب زر الأوفلاين الصغير بالأسفل.');
+        return false;
+      }
+    },
+    [],
+  );
+
+  const loginWithPhoneDirect = useCallback(
+    async (phoneE164: string, password: string): Promise<boolean> => {
+      setAuthError(null);
+      const cleanPhone = phoneE164.replace(/[\s()-]/g, '').trim();
+      if (!/^\+[1-9]\d{7,14}$/.test(cleanPhone)) {
+        setAuthError('يرجى إدخال رقم تليفون صحيح مع رمز الدولة.');
+        return false;
+      }
+      if (!password) {
+        setAuthError('يرجى إدخال كلمة المرور.');
+        return false;
+      }
+      if (isFileOrElectronRuntime() && !window.location.host) {
+        setAuthError('التشغيل من ملف محلي بدون سيرفر — اضغط على زر وضع الأوفلاين بالأسفل للعب ضد البوتات.');
+        return false;
+      }
+      try {
+        const res = await fetch('/api/auth/phone/login', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ phone: cleanPhone, password }),
+        });
+        const data = (await res.json()) as {
+          error?: string;
+          token?: string;
+          phone?: string;
+          profile?: UserProfileDoc;
+          ownedIds?: string[];
+        };
+        if (!res.ok || !data.token || !data.profile) {
+          setAuthError(data.error || 'رقم التليفون أو كلمة المرور غير صحيحة.');
+          return false;
+        }
+        setUser(null);
+        setIsOfflineSession(false);
+        setPhoneToken(data.token);
+        setPhoneAccountLabel(data.phone || cleanPhone);
+        setProfile(data.profile);
+        setDbOwnedIds(new Set(Array.isArray(data.ownedIds) ? data.ownedIds : []));
+        setProfileLoading(false);
+        setAuthLoading(false);
+        return true;
+      } catch {
+        setAuthError('تعذر الاتصال بسيرفر الدخول. تأكد من الإنترنت أو جرب زر الأوفلاين الصغير بالأسفل.');
+        return false;
+      }
+    },
+    [],
+  );
+
   const signUpWithEmail = useCallback(async (name: string, email: string, password: string) => {
     setAuthError(null);
-    if (isFileOrElectronRuntime()) {
-      enterOfflineMode(name, true);
-      return;
-    }
     const cleanName = sanitizeDisplayName(name);
     if (name.trim().length < 2) {
       setAuthError('يرجى إدخال اسم من حرفين على الأقل.');
@@ -511,14 +621,10 @@ export const FirebaseAuthProvider: React.FC<{ children: React.ReactNode }> = ({ 
       pendingSignupNameRef.current = null;
       setAuthError(mapAuthErrorToArabic(err, 'البريد الإلكتروني'));
     }
-  }, [enterOfflineMode]);
+  }, []);
 
   const signInWithEmail = useCallback(async (email: string, password: string) => {
     setAuthError(null);
-    if (isFileOrElectronRuntime()) {
-      enterOfflineMode(email.split('@')[0], true);
-      return;
-    }
     if (!email.trim().includes('@') || !password) {
       setAuthError('يرجى إدخال البريد الإلكتروني وكلمة المرور.');
       return;
@@ -528,7 +634,7 @@ export const FirebaseAuthProvider: React.FC<{ children: React.ReactNode }> = ({ 
     } catch (err) {
       setAuthError(mapAuthErrorToArabic(err, 'البريد الإلكتروني'));
     }
-  }, [enterOfflineMode]);
+  }, []);
 
   const resetPhoneOtp = useCallback(() => {
     setAuthError(null);
@@ -552,12 +658,6 @@ export const FirebaseAuthProvider: React.FC<{ children: React.ReactNode }> = ({ 
       if (!/^\+[1-9]\d{7,14}$/.test(cleanPhone)) {
         setAuthError('يرجى إدخال رقم موبايل صحيح مع رمز الدولة (مثال: +201012345678).');
         return false;
-      }
-
-      if (isFileOrElectronRuntime()) {
-        const hasName = Boolean(initialName && initialName.trim().length >= 2);
-        enterOfflineMode(hasName ? initialName : undefined, hasName);
-        return true;
       }
 
       if (initialName && initialName.trim().length >= 2) {
@@ -597,7 +697,7 @@ export const FirebaseAuthProvider: React.FC<{ children: React.ReactNode }> = ({ 
         return false;
       }
     },
-    [enterOfflineMode],
+    [],
   );
 
   const verifyPhoneOtp = useCallback(async (otpCode: string): Promise<boolean> => {
@@ -629,52 +729,47 @@ export const FirebaseAuthProvider: React.FC<{ children: React.ReactNode }> = ({ 
 
   const signInWithGoogle = useCallback(async () => {
     setAuthError(null);
-    if (isFileOrElectronRuntime()) {
-      enterOfflineMode(undefined, false);
-      return;
-    }
     try {
       await signInWithPopup(auth, googleProvider);
     } catch (err) {
       setAuthError(mapAuthErrorToArabic(err, 'Google / Gmail'));
     }
-  }, [enterOfflineMode]);
+  }, []);
 
   const signInWithFacebook = useCallback(async () => {
     setAuthError(null);
-    if (isFileOrElectronRuntime()) {
-      enterOfflineMode(undefined, false);
-      return;
-    }
     try {
       await signInWithPopup(auth, facebookProvider);
     } catch (err) {
       setAuthError(mapAuthErrorToArabic(err, 'Facebook'));
     }
-  }, [enterOfflineMode]);
+  }, []);
 
   const signInWithTikTok = useCallback(async () => {
     setAuthError(null);
-    if (isFileOrElectronRuntime()) {
-      enterOfflineMode(undefined, false);
-      return;
-    }
     try {
       await signInWithPopup(auth, tiktokProvider);
     } catch (err) {
       setAuthError(mapAuthErrorToArabic(err, 'TikTok'));
     }
-  }, [enterOfflineMode]);
+  }, []);
 
   const logout = useCallback(async () => {
     resetPhoneOtp();
+    if (phoneToken) {
+      setPhoneToken(null);
+      setPhoneAccountLabel('');
+      setProfile(null);
+      setDbOwnedIds(new Set());
+      return;
+    }
     if (isOfflineSession) {
       setIsOfflineSession(false);
       setProfile(null);
       return;
     }
     await signOut(auth).catch(() => {});
-  }, [isOfflineSession, resetPhoneOtp]);
+  }, [isOfflineSession, phoneToken, resetPhoneOtp]);
 
   const updateIdentity = useCallback(
     async (
@@ -686,6 +781,31 @@ export const FirebaseAuthProvider: React.FC<{ children: React.ReactNode }> = ({ 
       const cleanName = sanitizeDisplayName(name);
       const cleanAvatarId = sanitizeAvatarId(avatarId);
       const cleanCustomData = sanitizeCustomAvatar(customAvatarData);
+
+      if (phoneToken) {
+        try {
+          const res = await fetch('/api/auth/phone/identity', {
+            method: 'POST',
+            headers: {
+              'Content-Type': 'application/json',
+              Authorization: `Bearer ${phoneToken}`,
+            },
+            body: JSON.stringify({
+              name: cleanName,
+              avatarId: cleanAvatarId,
+              customAvatarData: cleanCustomData,
+              markConfirmed,
+            }),
+          });
+          if (res.ok) {
+            const data = (await res.json()) as { profile?: UserProfileDoc };
+            if (data.profile) setProfile(data.profile);
+          }
+        } catch {
+          // Keep optimistic UI state on transient error
+        }
+        return;
+      }
 
       if (isOfflineSession || !user) {
         setProfile((prev) => {
@@ -716,7 +836,7 @@ export const FirebaseAuthProvider: React.FC<{ children: React.ReactNode }> = ({ 
         handleFirestoreError(err, OperationType.UPDATE, path);
       }
     },
-    [user, isOfflineSession],
+    [user, isOfflineSession, phoneToken],
   );
 
   const updatePlayerName = useCallback(
@@ -733,6 +853,26 @@ export const FirebaseAuthProvider: React.FC<{ children: React.ReactNode }> = ({ 
 
   const equipCosmetic = useCallback(
     async (field: EquippedSlotField, itemId: string) => {
+      if (phoneToken) {
+        try {
+          const res = await fetch('/api/auth/phone/equip', {
+            method: 'POST',
+            headers: {
+              'Content-Type': 'application/json',
+              Authorization: `Bearer ${phoneToken}`,
+            },
+            body: JSON.stringify({ field, itemId }),
+          });
+          if (res.ok) {
+            const data = (await res.json()) as { profile?: UserProfileDoc };
+            if (data.profile) setProfile(data.profile);
+          }
+        } catch {
+          // Non-fatal
+        }
+        return;
+      }
+
       if (isOfflineSession || !user) {
         setProfile((prev) => {
           if (!prev) return prev;
@@ -752,13 +892,31 @@ export const FirebaseAuthProvider: React.FC<{ children: React.ReactNode }> = ({ 
         handleFirestoreError(err, OperationType.UPDATE, path);
       }
     },
-    [user, isOfflineSession],
+    [user, isOfflineSession, phoneToken],
   );
 
   const spendCoins = useCallback(
     async (amount: number): Promise<boolean> => {
       if (!profile || amount <= 0) return false;
       if (profile.coins < amount) return false;
+      if (phoneToken) {
+        try {
+          const res = await fetch('/api/auth/phone/spend', {
+            method: 'POST',
+            headers: {
+              'Content-Type': 'application/json',
+              Authorization: `Bearer ${phoneToken}`,
+            },
+            body: JSON.stringify({ amount }),
+          });
+          if (!res.ok) return false;
+          const data = (await res.json()) as { profile?: UserProfileDoc };
+          if (data.profile) setProfile(data.profile);
+          return true;
+        } catch {
+          return false;
+        }
+      }
       if (isOfflineSession || !user) {
         const next: UserProfileDoc = {
           ...profile,
@@ -779,7 +937,7 @@ export const FirebaseAuthProvider: React.FC<{ children: React.ReactNode }> = ({ 
         handleFirestoreError(err, OperationType.UPDATE, path);
       }
     },
-    [user, profile, isOfflineSession],
+    [user, profile, isOfflineSession, phoneToken],
   );
 
   const purchaseItem = useCallback(
@@ -793,6 +951,26 @@ export const FirebaseAuthProvider: React.FC<{ children: React.ReactNode }> = ({ 
       if (ownedIds.has(itemId)) {
         await equipCosmetic(equipField, itemId);
         return true;
+      }
+
+      if (phoneToken) {
+        try {
+          const res = await fetch('/api/auth/phone/purchase', {
+            method: 'POST',
+            headers: {
+              'Content-Type': 'application/json',
+              Authorization: `Bearer ${phoneToken}`,
+            },
+            body: JSON.stringify({ itemType, itemId, equipField }),
+          });
+          if (!res.ok) return false;
+          const data = (await res.json()) as { profile?: UserProfileDoc; ownedIds?: string[] };
+          if (data.profile) setProfile(data.profile);
+          if (Array.isArray(data.ownedIds)) setDbOwnedIds(new Set(data.ownedIds));
+          return true;
+        } catch {
+          return false;
+        }
       }
 
       if (isOfflineSession || !user) {
@@ -848,12 +1026,31 @@ export const FirebaseAuthProvider: React.FC<{ children: React.ReactNode }> = ({ 
         handleFirestoreError(err, OperationType.WRITE, userPath);
       }
     },
-    [user, profile, ownedIds, dbOwnedIds, isOfflineSession, equipCosmetic],
+    [user, profile, ownedIds, dbOwnedIds, isOfflineSession, phoneToken, equipCosmetic],
   );
 
   const unlockItemInInventory = useCallback(
     async (itemType: InventoryItemType, itemId: string) => {
       if (ownedIds.has(itemId)) return;
+      if (phoneToken) {
+        try {
+          const res = await fetch('/api/auth/phone/unlock', {
+            method: 'POST',
+            headers: {
+              'Content-Type': 'application/json',
+              Authorization: `Bearer ${phoneToken}`,
+            },
+            body: JSON.stringify({ itemType, itemId }),
+          });
+          if (res.ok) {
+            const data = (await res.json()) as { ownedIds?: string[] };
+            if (Array.isArray(data.ownedIds)) setDbOwnedIds(new Set(data.ownedIds));
+          }
+        } catch {
+          // Non-fatal
+        }
+        return;
+      }
       if (isOfflineSession || !user) {
         const nextOwned = new Set(dbOwnedIds);
         nextOwned.add(itemId);
@@ -873,7 +1070,7 @@ export const FirebaseAuthProvider: React.FC<{ children: React.ReactNode }> = ({ 
         handleFirestoreError(err, OperationType.CREATE, invPath);
       }
     },
-    [user, ownedIds, dbOwnedIds, isOfflineSession],
+    [user, ownedIds, dbOwnedIds, isOfflineSession, phoneToken],
   );
 
   const grantMatchRewards = useCallback(
@@ -892,6 +1089,33 @@ export const FirebaseAuthProvider: React.FC<{ children: React.ReactNode }> = ({ 
       const aDelta = Math.max(0, Math.min(200, Math.round(deltas.assistsDelta || 0)));
       const wDelta = Math.max(0, Math.min(1, Math.round(deltas.winsDelta)));
       const mDelta = Math.max(0, Math.min(1, Math.round(deltas.matchesDelta)));
+
+      if (phoneToken) {
+        try {
+          const res = await fetch('/api/auth/phone/rewards', {
+            method: 'POST',
+            headers: {
+              'Content-Type': 'application/json',
+              Authorization: `Bearer ${phoneToken}`,
+            },
+            body: JSON.stringify({
+              coinsDelta: cDelta,
+              xpDelta: xDelta,
+              killsDelta: kDelta,
+              assistsDelta: aDelta,
+              winsDelta: wDelta,
+              matchesDelta: mDelta,
+            }),
+          });
+          if (res.ok) {
+            const data = (await res.json()) as { profile?: UserProfileDoc };
+            if (data.profile) setProfile(data.profile);
+          }
+        } catch {
+          // Non-fatal
+        }
+        return;
+      }
 
       if (isOfflineSession || !user) {
         setProfile((prev) => {
@@ -926,7 +1150,7 @@ export const FirebaseAuthProvider: React.FC<{ children: React.ReactNode }> = ({ 
         handleFirestoreError(err, OperationType.UPDATE, path);
       }
     },
-    [user, profile, isOfflineSession],
+    [user, profile, isOfflineSession, phoneToken],
   );
 
   return (
@@ -934,6 +1158,8 @@ export const FirebaseAuthProvider: React.FC<{ children: React.ReactNode }> = ({ 
       value={{
         user,
         isOfflineSession,
+        isPhoneSession: Boolean(phoneToken),
+        phoneAccountLabel,
         authLoading,
         profile,
         profileLoading,
@@ -943,6 +1169,8 @@ export const FirebaseAuthProvider: React.FC<{ children: React.ReactNode }> = ({ 
         phoneOtpTarget,
         clearAuthError,
         enterOfflineMode,
+        registerWithPhoneDirect,
+        loginWithPhoneDirect,
         signUpWithEmail,
         signInWithEmail,
         sendPhoneOtp,

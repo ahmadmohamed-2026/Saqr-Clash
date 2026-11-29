@@ -1,3 +1,4 @@
+import crypto from 'crypto';
 import express from 'express';
 import fs from 'fs';
 import http from 'http';
@@ -66,8 +67,156 @@ const PORT = Number(process.env.PORT) || 3000;
 
 const DATA_DIR = path.resolve(__dirname, 'data');
 const LEADERBOARD_FILE = path.resolve(DATA_DIR, 'leaderboard.json');
-if (!LEADERBOARD_FILE.startsWith(DATA_DIR + path.sep)) {
-  throw new Error('Leaderboard file path escaped data directory');
+const PHONE_ACCOUNTS_FILE = path.resolve(DATA_DIR, 'phone_accounts.json');
+if (!LEADERBOARD_FILE.startsWith(DATA_DIR + path.sep) || !PHONE_ACCOUNTS_FILE.startsWith(DATA_DIR + path.sep)) {
+  throw new Error('Data file path escaped data directory');
+}
+
+const SESSION_SECRET = process.env.AUTH_SESSION_SECRET || crypto.randomBytes(32).toString('hex');
+
+interface StoredPhoneAccount {
+  uid: string;
+  phone: string;
+  salt: string;
+  passwordHash: string;
+  playerName: string;
+  nameConfirmed: boolean;
+  avatarId: string;
+  customAvatarData: string;
+  coins: number;
+  xp: number;
+  kills: number;
+  assists: number;
+  wins: number;
+  matches: number;
+  equippedOutfitId: OutfitId;
+  equippedHelmetId: HelmetId;
+  equippedArmorId: ArmorVestId;
+  equippedWeaponSkinId: SkinId;
+  equippedGrenadeSkinId: SkinId;
+  equippedSmokeSkinId: SkinId;
+  equippedMolotovSkinId: SkinId;
+  ownedIds: string[];
+  createdAt: number;
+  updatedAt: number;
+}
+
+const phoneAccountsByPhone = new Map<string, StoredPhoneAccount>();
+const phoneAccountsByUid = new Map<string, StoredPhoneAccount>();
+const authRateMap = new Map<string, { count: number; resetAt: number }>();
+
+function checkAuthRateLimit(ip: string): boolean {
+  const now = Date.now();
+  const entry = authRateMap.get(ip);
+  if (!entry || entry.resetAt <= now) {
+    authRateMap.set(ip, { count: 1, resetAt: now + 60_000 });
+    return true;
+  }
+  if (entry.count >= 25) return false;
+  entry.count += 1;
+  return true;
+}
+
+function hashPhonePassword(password: string, salt: string): string {
+  return crypto.scryptSync(password, salt, 64).toString('hex');
+}
+
+function verifyPhonePassword(password: string, salt: string, storedHex: string): boolean {
+  try {
+    const derived = crypto.scryptSync(password, salt, 64);
+    const stored = Buffer.from(storedHex, 'hex');
+    if (derived.length !== stored.length) return false;
+    return crypto.timingSafeEqual(derived, stored);
+  } catch {
+    return false;
+  }
+}
+
+function signPhoneSessionToken(uid: string): string {
+  const exp = Date.now() + 30 * 24 * 60 * 60 * 1000;
+  const payloadB64 = Buffer.from(JSON.stringify({ uid, exp }), 'utf8').toString('base64url');
+  const sig = crypto.createHmac('sha256', SESSION_SECRET).update(payloadB64).digest('base64url');
+  return `${payloadB64}.${sig}`;
+}
+
+function verifyPhoneSessionToken(token: string): string | null {
+  try {
+    const parts = token.split('.');
+    if (parts.length !== 2) return null;
+    const [payloadB64, sigB64] = parts;
+    const expectedSig = crypto.createHmac('sha256', SESSION_SECRET).update(payloadB64).digest();
+    const actualSig = Buffer.from(sigB64, 'base64url');
+    if (expectedSig.length !== actualSig.length || !crypto.timingSafeEqual(expectedSig, actualSig)) {
+      return null;
+    }
+    const parsed = JSON.parse(Buffer.from(payloadB64, 'base64url').toString('utf8')) as {
+      uid?: string;
+      exp?: number;
+    };
+    if (!parsed || typeof parsed.uid !== 'string' || typeof parsed.exp !== 'number') return null;
+    if (parsed.exp < Date.now()) return null;
+    return parsed.uid;
+  } catch {
+    return null;
+  }
+}
+
+function normalizePhoneE164(raw: unknown): string | null {
+  if (typeof raw !== 'string') return null;
+  const cleaned = raw.replace(/[\s()-]/g, '').trim();
+  if (!/^\+[1-9]\d{7,14}$/.test(cleaned)) return null;
+  return cleaned;
+}
+
+function toClientPhoneProfile(acc: StoredPhoneAccount) {
+  return {
+    uid: acc.uid,
+    playerName: acc.playerName,
+    nameConfirmed: acc.nameConfirmed,
+    avatarId: acc.avatarId,
+    customAvatarData: acc.customAvatarData,
+    coins: acc.coins,
+    xp: acc.xp,
+    kills: acc.kills,
+    assists: acc.assists,
+    wins: acc.wins,
+    matches: acc.matches,
+    equippedOutfitId: acc.equippedOutfitId,
+    equippedHelmetId: acc.equippedHelmetId,
+    equippedArmorId: acc.equippedArmorId,
+    equippedWeaponSkinId: acc.equippedWeaponSkinId,
+    equippedGrenadeSkinId: acc.equippedGrenadeSkinId,
+    equippedSmokeSkinId: acc.equippedSmokeSkinId,
+    equippedMolotovSkinId: acc.equippedMolotovSkinId,
+  };
+}
+
+function loadPhoneAccountsFromDisk() {
+  try {
+    if (!fs.existsSync(PHONE_ACCOUNTS_FILE)) return;
+    const raw = fs.readFileSync(PHONE_ACCOUNTS_FILE, 'utf8');
+    const parsed = JSON.parse(raw);
+    if (!Array.isArray(parsed)) return;
+    for (const item of parsed) {
+      if (item && typeof item.uid === 'string' && typeof item.phone === 'string') {
+        const acc = item as StoredPhoneAccount;
+        phoneAccountsByPhone.set(acc.phone, acc);
+        phoneAccountsByUid.set(acc.uid, acc);
+      }
+    }
+  } catch {
+    // Start fresh if file is missing or unreadable
+  }
+}
+
+function savePhoneAccountsToDisk() {
+  try {
+    fs.mkdirSync(DATA_DIR, { recursive: true });
+    const list = Array.from(phoneAccountsByUid.values());
+    fs.writeFileSync(PHONE_ACCOUNTS_FILE, JSON.stringify(list, null, 2), 'utf8');
+  } catch {
+    // Non-fatal persistence error
+  }
 }
 
 const leaderboardMap = new Map<string, LeaderboardEntry>();
@@ -2644,9 +2793,303 @@ function updateRoomTick(room: GameRoom, dt: number, now: number) {
 
 async function bootstrap() {
   loadLeaderboardFromDisk();
+  loadPhoneAccountsFromDisk();
 
   const app = express();
-  app.use(express.json());
+  app.use(express.json({ limit: '128kb' }));
+
+  const getBearerPhoneAccount = (req: express.Request): StoredPhoneAccount | null => {
+    const authHeader = req.headers.authorization;
+    if (!authHeader || !authHeader.startsWith('Bearer ')) return null;
+    const token = authHeader.slice('Bearer '.length).trim();
+    const uid = verifyPhoneSessionToken(token);
+    if (!uid) return null;
+    return phoneAccountsByUid.get(uid) || null;
+  };
+
+  const findCatalogItemPrice = (itemType: unknown, itemId: unknown): number | null => {
+    if (typeof itemId !== 'string') return null;
+    if (itemType === 'outfit') {
+      const item = OUTFITS.find((o) => o.id === itemId);
+      return item ? item.price : null;
+    }
+    if (itemType === 'helmet') {
+      const item = HELMETS.find((h) => h.id === itemId);
+      return item ? item.price : null;
+    }
+    if (itemType === 'armor') {
+      const item = ARMOR_VESTS.find((a) => a.id === itemId);
+      return item ? item.price : null;
+    }
+    if (itemType === 'skin') {
+      const item = SKINS.find((s) => s.id === itemId);
+      return item ? item.price : null;
+    }
+    return null;
+  };
+
+  app.post('/api/auth/phone/register', (req, res) => {
+    const ip = req.ip || 'unknown';
+    if (!checkAuthRateLimit(ip)) {
+      res.status(429).json({ error: 'محاولات كثيرة متتالية. انتظر دقيقة وحاول مجدداً.' });
+      return;
+    }
+    const body = req.body as Record<string, unknown>;
+    const rawName = typeof body?.name === 'string' ? body.name.replace(/[<>]/g, '').trim().slice(0, 24) : '';
+    const phone = normalizePhoneE164(body?.phone);
+    const password = typeof body?.password === 'string' ? body.password : '';
+
+    if (rawName.length < 2) {
+      res.status(400).json({ error: 'يرجى إدخال اسم المقاتل (حرفين على الأقل).' });
+      return;
+    }
+    if (!phone) {
+      res.status(400).json({ error: 'رقم الموبايل غير صحيح. اختر رمز الدولة وأدخل الرقم بشكل سليم.' });
+      return;
+    }
+    if (password.length < 6 || password.length > 72) {
+      res.status(400).json({ error: 'كلمة المرور يجب أن تكون من 6 إلى 72 حرفاً.' });
+      return;
+    }
+    if (phoneAccountsByPhone.has(phone)) {
+      res.status(409).json({ error: 'هذا الرقم مسجل بالفعل. اختر «لدي حساب» وسجل الدخول بكلمة المرور.' });
+      return;
+    }
+
+    const salt = crypto.randomBytes(16).toString('hex');
+    const passwordHash = hashPhonePassword(password, salt);
+    const uid = `phone_${crypto.randomBytes(12).toString('hex')}`;
+    const now = Date.now();
+    const account: StoredPhoneAccount = {
+      uid,
+      phone,
+      salt,
+      passwordHash,
+      playerName: rawName,
+      nameConfirmed: true,
+      avatarId: typeof body?.avatarId === 'string' && VALID_AVATAR_IDS.has(body.avatarId) ? body.avatarId : 'falcon',
+      customAvatarData: typeof body?.customAvatarData === 'string' && isValidCustomAvatarData(body.customAvatarData) ? body.customAvatarData : '',
+      coins: 600,
+      xp: 0,
+      kills: 0,
+      assists: 0,
+      wins: 0,
+      matches: 0,
+      equippedOutfitId: 'desert_phantom',
+      equippedHelmetId: 'helmet_starter_cap',
+      equippedArmorId: 'armor_starter_light',
+      equippedWeaponSkinId: 'skin_weapon_default',
+      equippedGrenadeSkinId: 'skin_grenade_default',
+      equippedSmokeSkinId: 'skin_smoke_default',
+      equippedMolotovSkinId: 'skin_molotov_default',
+      ownedIds: [],
+      createdAt: now,
+      updatedAt: now,
+    };
+    phoneAccountsByPhone.set(phone, account);
+    phoneAccountsByUid.set(uid, account);
+    savePhoneAccountsToDisk();
+
+    res.status(201).json({
+      token: signPhoneSessionToken(uid),
+      phone: account.phone,
+      profile: toClientPhoneProfile(account),
+      ownedIds: account.ownedIds,
+    });
+  });
+
+  app.post('/api/auth/phone/login', (req, res) => {
+    const ip = req.ip || 'unknown';
+    if (!checkAuthRateLimit(ip)) {
+      res.status(429).json({ error: 'محاولات كثيرة متتالية. انتظر دقيقة وحاول مجدداً.' });
+      return;
+    }
+    const body = req.body as Record<string, unknown>;
+    const phone = normalizePhoneE164(body?.phone);
+    const password = typeof body?.password === 'string' ? body.password : '';
+    if (!phone || !password) {
+      res.status(400).json({ error: 'يرجى إدخال رقم الموبايل وكلمة المرور.' });
+      return;
+    }
+    const account = phoneAccountsByPhone.get(phone);
+    if (!account || !verifyPhonePassword(password, account.salt, account.passwordHash)) {
+      res.status(401).json({ error: 'رقم الموبايل أو كلمة المرور غير صحيحة.' });
+      return;
+    }
+    res.json({
+      token: signPhoneSessionToken(account.uid),
+      phone: account.phone,
+      profile: toClientPhoneProfile(account),
+      ownedIds: account.ownedIds,
+    });
+  });
+
+  app.post('/api/auth/phone/identity', (req, res) => {
+    const account = getBearerPhoneAccount(req);
+    if (!account) {
+      res.status(401).json({ error: 'انتهت جلسة الدخول.' });
+      return;
+    }
+    const body = req.body as Record<string, unknown>;
+    const rawName = typeof body?.name === 'string' ? body.name.replace(/[<>]/g, '').trim().slice(0, 24) : account.playerName;
+    if (rawName.length >= 2) {
+      account.playerName = rawName;
+    }
+    if (typeof body?.avatarId === 'string' && VALID_AVATAR_IDS.has(body.avatarId)) {
+      account.avatarId = body.avatarId;
+    }
+    if (typeof body?.customAvatarData === 'string') {
+      account.customAvatarData = body.customAvatarData === '' ? '' : isValidCustomAvatarData(body.customAvatarData) ? body.customAvatarData : account.customAvatarData;
+    }
+    if (typeof body?.markConfirmed === 'boolean') {
+      account.nameConfirmed = body.markConfirmed;
+    }
+    account.updatedAt = Date.now();
+    savePhoneAccountsToDisk();
+    res.json({ profile: toClientPhoneProfile(account) });
+  });
+
+  app.post('/api/auth/phone/equip', (req, res) => {
+    const account = getBearerPhoneAccount(req);
+    if (!account) {
+      res.status(401).json({ error: 'انتهت جلسة الدخول.' });
+      return;
+    }
+    const body = req.body as Record<string, unknown>;
+    const field = body?.field;
+    const itemId = typeof body?.itemId === 'string' ? body.itemId : '';
+    const allowedFields = new Set([
+      'equippedOutfitId',
+      'equippedHelmetId',
+      'equippedArmorId',
+      'equippedWeaponSkinId',
+      'equippedGrenadeSkinId',
+      'equippedSmokeSkinId',
+      'equippedMolotovSkinId',
+    ]);
+    if (typeof field !== 'string' || !allowedFields.has(field) || !itemId) {
+      res.status(400).json({ error: 'بيانات غير صالحة.' });
+      return;
+    }
+    const starterFree =
+      OUTFITS.some((o) => o.id === itemId && o.price === 0 && !o.unlockHintAr) ||
+      HELMETS.some((h) => h.id === itemId && h.price === 0) ||
+      ARMOR_VESTS.some((a) => a.id === itemId && a.price === 0) ||
+      SKINS.some((s) => s.id === itemId && s.price === 0);
+    if (!starterFree && !account.ownedIds.includes(itemId)) {
+      res.status(403).json({ error: 'العنصر غير مملوك.' });
+      return;
+    }
+    (account as unknown as Record<string, unknown>)[field] = itemId;
+    account.updatedAt = Date.now();
+    savePhoneAccountsToDisk();
+    res.json({ profile: toClientPhoneProfile(account) });
+  });
+
+  app.post('/api/auth/phone/purchase', (req, res) => {
+    const account = getBearerPhoneAccount(req);
+    if (!account) {
+      res.status(401).json({ error: 'انتهت جلسة الدخول.' });
+      return;
+    }
+    const body = req.body as Record<string, unknown>;
+    const itemType = body?.itemType;
+    const itemId = typeof body?.itemId === 'string' ? body.itemId : '';
+    const equipField = typeof body?.equipField === 'string' ? body.equipField : '';
+    const catalogPrice = findCatalogItemPrice(itemType, itemId);
+    if (catalogPrice === null) {
+      res.status(400).json({ error: 'العنصر غير موجود في المتجر.' });
+      return;
+    }
+    if (!account.ownedIds.includes(itemId)) {
+      if (catalogPrice > 0 && account.coins < catalogPrice) {
+        res.status(400).json({ error: 'رصيد العملات غير كافٍ.' });
+        return;
+      }
+      if (catalogPrice > 0) {
+        account.coins -= catalogPrice;
+      }
+      account.ownedIds.push(itemId);
+    }
+    const allowedFields = new Set([
+      'equippedOutfitId',
+      'equippedHelmetId',
+      'equippedArmorId',
+      'equippedWeaponSkinId',
+      'equippedGrenadeSkinId',
+      'equippedSmokeSkinId',
+      'equippedMolotovSkinId',
+    ]);
+    if (allowedFields.has(equipField)) {
+      (account as unknown as Record<string, unknown>)[equipField] = itemId;
+    }
+    account.updatedAt = Date.now();
+    savePhoneAccountsToDisk();
+    res.json({ profile: toClientPhoneProfile(account), ownedIds: account.ownedIds });
+  });
+
+  app.post('/api/auth/phone/spend', (req, res) => {
+    const account = getBearerPhoneAccount(req);
+    if (!account) {
+      res.status(401).json({ error: 'انتهت جلسة الدخول.' });
+      return;
+    }
+    const amount = Math.round(Number((req.body as Record<string, unknown>)?.amount) || 0);
+    if (amount <= 0 || amount > 5000 || account.coins < amount) {
+      res.status(400).json({ error: 'رصيد العملات غير كافٍ.' });
+      return;
+    }
+    account.coins -= amount;
+    account.updatedAt = Date.now();
+    savePhoneAccountsToDisk();
+    res.json({ profile: toClientPhoneProfile(account) });
+  });
+
+  app.post('/api/auth/phone/unlock', (req, res) => {
+    const account = getBearerPhoneAccount(req);
+    if (!account) {
+      res.status(401).json({ error: 'انتهت جلسة الدخول.' });
+      return;
+    }
+    const body = req.body as Record<string, unknown>;
+    const price = findCatalogItemPrice(body?.itemType, body?.itemId);
+    const itemId = typeof body?.itemId === 'string' ? body.itemId : '';
+    if (price === null || price > 0) {
+      res.status(403).json({ error: 'غير مصرح بفتح هذا العنصر.' });
+      return;
+    }
+    if (!account.ownedIds.includes(itemId)) {
+      account.ownedIds.push(itemId);
+      account.updatedAt = Date.now();
+      savePhoneAccountsToDisk();
+    }
+    res.json({ ownedIds: account.ownedIds });
+  });
+
+  app.post('/api/auth/phone/rewards', (req, res) => {
+    const account = getBearerPhoneAccount(req);
+    if (!account) {
+      res.status(401).json({ error: 'انتهت جلسة الدخول.' });
+      return;
+    }
+    const body = req.body as Record<string, unknown>;
+    const cDelta = Math.max(0, Math.min(2500, Math.round(Number(body?.coinsDelta) || 0)));
+    const xDelta = Math.max(0, Math.min(2500, Math.round(Number(body?.xpDelta) || 0)));
+    const kDelta = Math.max(0, Math.min(200, Math.round(Number(body?.killsDelta) || 0)));
+    const aDelta = Math.max(0, Math.min(200, Math.round(Number(body?.assistsDelta) || 0)));
+    const wDelta = Math.max(0, Math.min(1, Math.round(Number(body?.winsDelta) || 0)));
+    const mDelta = Math.max(0, Math.min(1, Math.round(Number(body?.matchesDelta) || 0)));
+
+    account.coins = Math.min(10_000_000, account.coins + cDelta);
+    account.xp = Math.min(10_000_000, account.xp + xDelta);
+    account.kills = Math.min(1_000_000, account.kills + kDelta);
+    account.assists = Math.min(1_000_000, account.assists + aDelta);
+    account.wins = Math.min(1_000_000, account.wins + wDelta);
+    account.matches = Math.min(1_000_000, account.matches + mDelta);
+    account.updatedAt = Date.now();
+    savePhoneAccountsToDisk();
+    res.json({ profile: toClientPhoneProfile(account) });
+  });
 
   app.get('/api/health', (_req, res) => {
     res.json({ status: 'ok', activeRooms: rooms.size });

@@ -174,6 +174,7 @@ function getInitialRoomCode(): string {
 
 export default function App() {
   const {
+    isOfflineSession,
     profile,
     spendCoins,
     updatePlayerName,
@@ -195,14 +196,14 @@ export default function App() {
   const [cheerToast, setCheerToast] = useState<string | null>(null);
   const [recallNotice, setRecallNotice] = useState<string | null>(null);
   const [roomInput, setRoomInput] = useState<string>(getInitialRoomCode);
-  const [localId, setLocalId] = useState<string>(() => (isFileOrElectronRuntime() ? 'local_player' : ''));
+  const [localId, setLocalId] = useState<string>('');
   const [localTeamId, setLocalTeamId] = useState<number>(1);
   const [roomState, setRoomState] = useState<RoomStatePayload | null>(null);
   const [publicRooms, setPublicRooms] = useState<PublicRoomSummary[]>([]);
   const [phase, setPhase] = useState<RoomPhase>('lobby');
   const [paused, setPaused] = useState<boolean>(false);
   const [wsConnected, setWsConnected] = useState<boolean>(false);
-  const [offlineMode, setOfflineMode] = useState<boolean>(() => isFileOrElectronRuntime());
+  const [offlineMode, setOfflineMode] = useState<boolean>(false);
 
   const [players, setPlayers] = useState<CombatantSnapshot[]>([]);
   const [loot, setLoot] = useState<LootItemState[]>([]);
@@ -305,7 +306,8 @@ export default function App() {
   const matchRewardedRef = useRef<boolean>(false);
   const inWarmupRef = useRef<boolean>(false);
   const offlineModeRef = useRef<boolean>(offlineMode);
-  offlineModeRef.current = offlineMode;
+  offlineModeRef.current = isOfflineSession || offlineMode;
+  const manualReconnectWsRef = useRef<() => void>(() => {});
   const quickChatHighlightedRef = useRef<QuickChatPresetId | null>(null);
   const quickChatHoldStartRef = useRef<number>(0);
   const quickChatOpenRef = useRef<boolean>(quickChatOpen);
@@ -380,8 +382,13 @@ export default function App() {
         return;
       }
 
-      // Local offline / fallback routing when server WebSocket is unavailable
-      if (!offlineModeRef.current && msg.type !== 'start_match') {
+      // Only route to local offline bots host when the user explicitly chose Offline mode
+      if (!offlineModeRef.current) {
+        if (msg.type === 'start_match') {
+          pendingAutoStartRef.current = true;
+          manualReconnectWsRef.current();
+          showNotice('جاري الاتصال بسيرفر المباريات لبدء المعركة...');
+        }
         return;
       }
       const host = ensureLocalHost();
@@ -435,8 +442,6 @@ export default function App() {
       } else if (msg.type === 'return_to_lobby') {
         host.returnToLobby();
       } else if (msg.type === 'start_match') {
-        setOfflineMode(true);
-        offlineModeRef.current = true;
         const p = profileRef.current;
         host.updateConfig({
           name: p.playerName,
@@ -451,7 +456,7 @@ export default function App() {
         host.startMatch();
       }
     },
-    [ensureLocalHost],
+    [ensureLocalHost, showNotice],
   );
 
   const fetchLeaderboard = useCallback(async () => {
@@ -988,7 +993,7 @@ export default function App() {
   handleServerMsgRef.current = handleServerMsg;
 
   useEffect(() => {
-    const enterLocalOfflineFallback = () => {
+    const enterExplicitOfflineHost = () => {
       setWsConnected(false);
       setOfflineMode(true);
       offlineModeRef.current = true;
@@ -1019,42 +1024,56 @@ export default function App() {
       fetchLeaderboard();
     };
 
-    if (isFileOrElectronRuntime()) {
-      enterLocalOfflineFallback();
+    if (isOfflineSession) {
+      wsRef.current?.close();
+      wsRef.current = null;
+      enterExplicitOfflineHost();
       return () => {
         localMatchRef.current?.dispose();
         localMatchRef.current = null;
       };
     }
 
+    // Online session: dispose any local offline host and stay on live WebSocket
+    localMatchRef.current?.dispose();
+    localMatchRef.current = null;
+    setOfflineMode(false);
+    offlineModeRef.current = false;
+
+    if (isFileOrElectronRuntime() && !window.location.host) {
+      setWsConnected(false);
+      return () => {
+        manualReconnectWsRef.current = () => {};
+      };
+    }
+
     let closedByCleanup = false;
     let reconnectTimer = 0;
-    let failedOpenCount = 0;
-    let everOpened = false;
+    let retryAttempt = 0;
 
     const connect = () => {
       if (closedByCleanup) return;
-      const hostStr = window.location.host;
-      if (!hostStr) {
-        enterLocalOfflineFallback();
+      const current = wsRef.current;
+      if (current && (current.readyState === WebSocket.OPEN || current.readyState === WebSocket.CONNECTING)) {
         return;
       }
+      const hostStr = window.location.host;
+      if (!hostStr) return;
 
       const proto = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
       let ws: WebSocket;
       try {
         ws = new WebSocket(`${proto}//${hostStr}/ws`);
       } catch {
-        enterLocalOfflineFallback();
+        const delayMs = Math.min(4000, 1200 + retryAttempt * 700);
+        retryAttempt += 1;
+        reconnectTimer = window.setTimeout(connect, delayMs);
         return;
       }
       wsRef.current = ws;
-      let didOpenThisSocket = false;
 
       ws.onopen = () => {
-        didOpenThisSocket = true;
-        everOpened = true;
-        failedOpenCount = 0;
+        retryAttempt = 0;
         setWsConnected(true);
         setOfflineMode(false);
         offlineModeRef.current = false;
@@ -1089,28 +1108,31 @@ export default function App() {
       };
 
       ws.onclose = () => {
+        if (wsRef.current === ws) {
+          wsRef.current = null;
+        }
         setWsConnected(false);
         if (closedByCleanup) return;
-        if (!didOpenThisSocket) {
-          failedOpenCount += 1;
-        }
-        if ((!everOpened && failedOpenCount >= 2) || failedOpenCount >= 4) {
-          enterLocalOfflineFallback();
-          return;
-        }
-        reconnectTimer = window.setTimeout(connect, 1500);
+        const delayMs = Math.min(4000, 1200 + retryAttempt * 700);
+        retryAttempt += 1;
+        reconnectTimer = window.setTimeout(connect, delayMs);
       };
+    };
+
+    manualReconnectWsRef.current = () => {
+      clearTimeout(reconnectTimer);
+      connect();
     };
 
     connect();
     return () => {
       closedByCleanup = true;
+      manualReconnectWsRef.current = () => {};
       clearTimeout(reconnectTimer);
       wsRef.current?.close();
-      localMatchRef.current?.dispose();
-      localMatchRef.current = null;
+      wsRef.current = null;
     };
-  }, [ensureLocalHost, fetchLeaderboard]);
+  }, [ensureLocalHost, fetchLeaderboard, isOfflineSession]);
 
   // 1-second survival time ticker while alive in match (excluding warmup plaza)
   useEffect(() => {
@@ -1251,7 +1273,7 @@ export default function App() {
     tacticalAudio.unlock();
     resetPreviewGear();
     const randomCode = `SAHA-${Math.floor(1000 + Math.random() * 9000)}`;
-    if (!wsRef.current || wsRef.current.readyState !== WebSocket.OPEN) {
+    if (offlineModeRef.current) {
       setRoomInput(randomCode);
       sendWs({ type: 'start_match' });
       return;
@@ -1260,6 +1282,11 @@ export default function App() {
     setRoomInput(randomCode);
     if (window.location.protocol !== 'file:') {
       window.history.replaceState(null, '', `?room=${encodeURIComponent(randomCode)}`);
+    }
+    if (!wsRef.current || wsRef.current.readyState !== WebSocket.OPEN) {
+      manualReconnectWsRef.current();
+      showNotice('جاري الاتصال بسيرفر المباريات لإنشاء غرفة جديدة...');
+      return;
     }
     sendWs({
       type: 'join_room',
@@ -1588,7 +1615,7 @@ export default function App() {
           effectiveIsMobile={effectiveIsMobile}
           onUpdateControlSettings={handleUpdateControlSettings}
           wsConnected={wsConnected}
-          offlineMode={offlineMode}
+          offlineMode={isOfflineSession || offlineMode}
           leaderboardEntries={leaderboardEntries}
           leaderboardLoading={leaderboardLoading}
           leaderboardError={leaderboardError}

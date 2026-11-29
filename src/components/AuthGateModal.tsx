@@ -8,7 +8,6 @@ import {
   LogIn,
   Mail,
   Phone,
-  Shield,
   Smartphone,
   Trash2,
   UserCheck,
@@ -16,7 +15,6 @@ import {
   WifiOff,
 } from 'lucide-react';
 import { ANIMAL_AVATARS, DEFAULT_AVATAR_ID } from '../shared/avatars';
-import { isFileOrElectronRuntime } from '../shared/runtimeEnv';
 import { useFirebaseAuth } from '../contexts/FirebaseAuthContext';
 import { AvatarBadge } from './AvatarBadge';
 import battleActionBackdrop from '../assets/images/battle_action_backdrop_1795820516350.jpg';
@@ -65,32 +63,31 @@ export const AuthGateModal: React.FC = () => {
   const {
     user,
     isOfflineSession,
+    isPhoneSession,
+    phoneAccountLabel,
     authLoading,
     profile,
     profileLoading,
     authError,
-    phoneOtpSent,
-    phoneOtpTarget,
     clearAuthError,
     enterOfflineMode,
+    registerWithPhoneDirect,
+    loginWithPhoneDirect,
     signUpWithEmail,
     signInWithEmail,
-    sendPhoneOtp,
-    verifyPhoneOtp,
-    resetPhoneOtp,
     signInWithGoogle,
     signInWithFacebook,
     signInWithTikTok,
     updateIdentity,
   } = useFirebaseAuth();
 
-  const isElectronOrFile = isFileOrElectronRuntime();
   const [authMethodTab, setAuthMethodTab] = useState<'phone' | 'email'>('phone');
+  const [phoneTab, setPhoneTab] = useState<'signup' | 'login'>('signup');
   const [authTab, setAuthTab] = useState<'signup' | 'login'>('signup');
   const [countryCode, setCountryCode] = useState<string>('+20');
   const [phoneInput, setPhoneInput] = useState<string>('');
   const [phoneNameInput, setPhoneNameInput] = useState<string>('');
-  const [otpInput, setOtpInput] = useState<string>('');
+  const [phonePasswordInput, setPhonePasswordInput] = useState<string>('');
   const [accountName, setAccountName] = useState('');
   const [emailInput, setEmailInput] = useState('');
   const [passwordInput, setPasswordInput] = useState('');
@@ -102,7 +99,6 @@ export const AuthGateModal: React.FC = () => {
   const [submitting, setSubmitting] = useState(false);
   const [localError, setLocalError] = useState<string | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
-  const recaptchaContainerRef = useRef<HTMLDivElement | null>(null);
 
   useEffect(() => {
     if (profile && !profile.nameConfirmed) {
@@ -112,7 +108,7 @@ export const AuthGateModal: React.FC = () => {
     }
   }, [profile]);
 
-  if (authLoading || ((user || isOfflineSession) && profileLoading && !profile)) {
+  if (authLoading || ((user || isOfflineSession || isPhoneSession) && profileLoading && !profile)) {
     return (
       <div className="fixed inset-0 z-50 bg-[#0b0e12] flex items-center justify-center p-4">
         <img
@@ -128,8 +124,8 @@ export const AuthGateModal: React.FC = () => {
     );
   }
 
-  // Stage 1 & 2: Immediate First-Entry Auth Gate (Gmail / Phone Number / Email / Offline)
-  if (!user && !isOfflineSession) {
+  // Stage 1 & 2: Immediate First-Entry Auth Gate (Gmail / Phone Number / Email + small optional Offline button)
+  if (!user && !isOfflineSession && !isPhoneSession) {
     const buildE164Phone = () => {
       const digits = phoneInput.replace(/[\s()-]/g, '').trim();
       if (digits.startsWith('+')) return digits;
@@ -138,24 +134,16 @@ export const AuthGateModal: React.FC = () => {
       return `${countryCode}${localDigits}`;
     };
 
-    const handleSendOtp = async (e: React.FormEvent) => {
-      e.preventDefault();
-      if (authBusy || !recaptchaContainerRef.current) return;
-      setAuthBusy(true);
-      try {
-        await sendPhoneOtp(buildE164Phone(), recaptchaContainerRef.current, phoneNameInput);
-      } finally {
-        setAuthBusy(false);
-      }
-    };
-
-    const handleVerifyOtp = async (e: React.FormEvent) => {
+    const handlePhoneDirectSubmit = async (e: React.FormEvent) => {
       e.preventDefault();
       if (authBusy) return;
       setAuthBusy(true);
       try {
-        const ok = await verifyPhoneOtp(otpInput);
-        if (ok) setOtpInput('');
+        if (phoneTab === 'signup') {
+          await registerWithPhoneDirect(phoneNameInput, buildE164Phone(), phonePasswordInput);
+        } else {
+          await loginWithPhoneDirect(buildE164Phone(), phonePasswordInput);
+        }
       } finally {
         setAuthBusy(false);
       }
@@ -229,80 +217,98 @@ export const AuthGateModal: React.FC = () => {
             </div>
           </div>
 
-          {isElectronOrFile ? (
-            <div className="bg-[#0e131a]/95 border border-amber-400/35 rounded-2xl p-6 text-center space-y-3 shadow-2xl">
-              <p className="text-xs text-slate-300 leading-relaxed">
-                أنت تشغل النسخة المحلية على جهازك — يمكنك الدخول مباشرة واللعب ببوتات في كل المراحل.
-              </p>
+          <div className="bg-[#0e131a]/95 border border-amber-400/35 rounded-2xl p-5 space-y-4 shadow-2xl">
+            {/* Primary Option 1: Direct Gmail / Google Sign-In */}
+            <button
+              type="button"
+              disabled={authBusy}
+              onClick={() => void runOAuth(signInWithGoogle)}
+              className="w-full flex items-center justify-center gap-2.5 px-4 py-3 bg-white hover:bg-slate-100 disabled:opacity-50 text-slate-900 font-black text-xs sm:text-sm rounded-xl shadow-lg transition-colors cursor-pointer"
+            >
+              <span className="font-black text-red-500 text-base leading-none">G</span>
+              <span>تسجيل الدخول بحساب Gmail / Google</span>
+            </button>
+
+            <div className="flex items-center gap-2 text-[11px] text-slate-400">
+              <div className="flex-1 h-[1px] bg-white/12" />
+              <span>أو الدخول برقم الهاتف (بدون Gmail)</span>
+              <div className="flex-1 h-[1px] bg-white/12" />
+            </div>
+
+            {/* Method Tabs: Mobile Phone Number (default) vs Email */}
+            <div className="grid grid-cols-2 gap-1.5 bg-white/5 p-1 rounded-xl border border-white/10">
               <button
                 type="button"
-                onClick={() => enterOfflineMode(undefined, false)}
-                className="w-full flex items-center justify-center gap-2.5 px-6 py-3.5 bg-amber-500 hover:bg-amber-400 text-slate-950 font-black text-sm rounded-xl shadow-xl cursor-pointer"
+                onClick={() => {
+                  clearAuthError();
+                  setAuthMethodTab('phone');
+                }}
+                className={`flex items-center justify-center gap-1.5 py-2 text-xs font-extrabold rounded-lg cursor-pointer transition-colors ${
+                  authMethodTab === 'phone'
+                    ? 'bg-amber-500 text-slate-950'
+                    : 'text-slate-300 hover:text-white'
+                }`}
               >
-                <Shield className="w-4 h-4" />
-                <span>العب الآن (وضع محلي كامل)</span>
+                <Smartphone className="w-3.5 h-3.5" />
+                <span>برقم الهاتف</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  clearAuthError();
+                  setAuthMethodTab('email');
+                }}
+                className={`flex items-center justify-center gap-1.5 py-2 text-xs font-extrabold rounded-lg cursor-pointer transition-colors ${
+                  authMethodTab === 'email'
+                    ? 'bg-amber-500 text-slate-950'
+                    : 'text-slate-300 hover:text-white'
+                }`}
+              >
+                <Mail className="w-3.5 h-3.5" />
+                <span>بالبريد الإلكتروني</span>
               </button>
             </div>
-          ) : (
-            <>
-              <div className="bg-[#0e131a]/95 border border-amber-400/35 rounded-2xl p-5 space-y-4 shadow-2xl">
-              {/* Primary Option 1: Direct Gmail / Google Sign-In */}
-              <button
-                type="button"
-                disabled={authBusy}
-                onClick={() => void runOAuth(signInWithGoogle)}
-                className="w-full flex items-center justify-center gap-2.5 px-4 py-3 bg-white hover:bg-slate-100 disabled:opacity-50 text-slate-900 font-black text-xs sm:text-sm rounded-xl shadow-lg transition-colors cursor-pointer"
-              >
-                <span className="font-black text-red-500 text-base leading-none">G</span>
-                <span>التسجيل والدخول السريع بحساب Gmail / Google</span>
-              </button>
 
-              <div className="flex items-center gap-2 text-[11px] text-slate-400">
-                <div className="flex-1 h-[1px] bg-white/12" />
-                <span>أو أنشئ حساباً برقم الموبايل / البريد</span>
-                <div className="flex-1 h-[1px] bg-white/12" />
-              </div>
+            {authMethodTab === 'phone' ? (
+              <div className="space-y-2.5">
+                <div className="grid grid-cols-2 gap-1.5 bg-white/5 p-1 rounded-xl border border-white/10">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      clearAuthError();
+                      setPhoneTab('signup');
+                    }}
+                    className={`flex items-center justify-center gap-1.5 py-1.5 text-[11px] font-extrabold rounded-lg cursor-pointer transition-colors ${
+                      phoneTab === 'signup'
+                        ? 'bg-white/15 text-amber-300'
+                        : 'text-slate-400 hover:text-white'
+                    }`}
+                  >
+                    <UserPlus className="w-3 h-3" />
+                    <span>حساب جديد بالهاتف</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      clearAuthError();
+                      setPhoneTab('login');
+                    }}
+                    className={`flex items-center justify-center gap-1.5 py-1.5 text-[11px] font-extrabold rounded-lg cursor-pointer transition-colors ${
+                      phoneTab === 'login'
+                        ? 'bg-white/15 text-amber-300'
+                        : 'text-slate-400 hover:text-white'
+                    }`}
+                  >
+                    <LogIn className="w-3 h-3" />
+                    <span>لدي حساب بالهاتف</span>
+                  </button>
+                </div>
 
-              {/* Method Tabs: Mobile Phone Number (default) vs Email */}
-              <div className="grid grid-cols-2 gap-1.5 bg-white/5 p-1 rounded-xl border border-white/10">
-                <button
-                  type="button"
-                  onClick={() => {
-                    clearAuthError();
-                    setAuthMethodTab('phone');
-                  }}
-                  className={`flex items-center justify-center gap-1.5 py-2 text-xs font-extrabold rounded-lg cursor-pointer transition-colors ${
-                    authMethodTab === 'phone'
-                      ? 'bg-amber-500 text-slate-950'
-                      : 'text-slate-300 hover:text-white'
-                  }`}
-                >
-                  <Smartphone className="w-3.5 h-3.5" />
-                  <span>برقم الموبايل</span>
-                </button>
-                <button
-                  type="button"
-                  onClick={() => {
-                    clearAuthError();
-                    setAuthMethodTab('email');
-                  }}
-                  className={`flex items-center justify-center gap-1.5 py-2 text-xs font-extrabold rounded-lg cursor-pointer transition-colors ${
-                    authMethodTab === 'email'
-                      ? 'bg-amber-500 text-slate-950'
-                      : 'text-slate-300 hover:text-white'
-                  }`}
-                >
-                  <Mail className="w-3.5 h-3.5" />
-                  <span>بالبريد الإلكتروني</span>
-                </button>
-              </div>
-
-              {authMethodTab === 'phone' ? (
-                !phoneOtpSent ? (
-                  <form onSubmit={(e) => void handleSendOtp(e)} className="space-y-2.5 text-right">
+                <form onSubmit={(e) => void handlePhoneDirectSubmit(e)} className="space-y-2.5 text-right">
+                  {phoneTab === 'signup' && (
                     <div>
                       <label className="block text-[11px] text-slate-300 font-semibold mb-1">
-                        الاسم في الساحة (اختياري)
+                        الاسم في الساحة
                       </label>
                       <input
                         type="text"
@@ -311,274 +317,231 @@ export const AuthGateModal: React.FC = () => {
                         maxLength={24}
                         placeholder="مثال: أحمد / الصقر"
                         className="w-full bg-white/7 border border-white/15 rounded-xl px-3.5 py-2 text-xs font-bold text-white focus:outline-none focus:border-amber-400"
-                      />
-                    </div>
-
-                    <div>
-                      <label className="block text-[11px] text-slate-300 font-semibold mb-1">
-                        رقم الموبايل
-                      </label>
-                      <div className="flex gap-2" dir="ltr">
-                        <select
-                          value={countryCode}
-                          onChange={(e) => setCountryCode(e.target.value)}
-                          className="bg-[#161d27] border border-white/15 rounded-xl px-2 py-2.5 text-xs font-bold text-amber-300 focus:outline-none focus:border-amber-400 shrink-0"
-                        >
-                          <option value="+20">+20 مصر</option>
-                          <option value="+966">+966 السعودية</option>
-                          <option value="+971">+971 الإمارات</option>
-                          <option value="+965">+965 الكويت</option>
-                          <option value="+974">+974 قطر</option>
-                          <option value="+962">+962 الأردن</option>
-                          <option value="+964">+964 العراق</option>
-                          <option value="+212">+212 المغرب</option>
-                          <option value="custom">دولي +</option>
-                        </select>
-                        <div className="relative flex-1">
-                          <Phone className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
-                          <input
-                            type="tel"
-                            dir="ltr"
-                            value={phoneInput}
-                            onChange={(e) => setPhoneInput(e.target.value)}
-                            placeholder={countryCode === 'custom' ? '+201012345678' : '01012345678'}
-                            className="w-full bg-white/7 border border-white/15 rounded-xl pl-9 pr-3 py-2.5 text-xs font-mono-num text-white focus:outline-none focus:border-amber-400 text-left"
-                            required
-                          />
-                        </div>
-                      </div>
-                    </div>
-
-                    <div ref={recaptchaContainerRef} />
-
-                    {authError && (
-                      <div className="text-xs text-rose-300 bg-rose-500/12 border border-rose-500/35 rounded-lg px-3 py-2 text-center">
-                        {authError}
-                      </div>
-                    )}
-
-                    <button
-                      type="submit"
-                      disabled={authBusy}
-                      className="w-full py-2.5 bg-amber-500 hover:bg-amber-400 disabled:opacity-50 text-slate-950 font-extrabold text-xs rounded-xl transition-colors cursor-pointer"
-                    >
-                      {authBusy ? 'جاري إرسال الكود...' : 'إرسال كود التحقق (SMS) وإنشاء الحساب'}
-                    </button>
-                  </form>
-                ) : (
-                  <form onSubmit={(e) => void handleVerifyOtp(e)} className="space-y-3 text-right">
-                    <div className="bg-emerald-500/12 border border-emerald-400/35 rounded-xl px-3 py-2 text-xs text-emerald-200 text-center">
-                      تم إرسال كود التحقق برسالة SMS إلى{' '}
-                      <span className="font-mono-num font-bold text-white" dir="ltr">
-                        {phoneOtpTarget}
-                      </span>
-                    </div>
-
-                    <div>
-                      <label className="block text-[11px] text-slate-300 font-semibold mb-1">
-                        أدخل كود التحقق المكون من 6 أرقام
-                      </label>
-                      <input
-                        type="text"
-                        inputMode="numeric"
-                        dir="ltr"
-                        maxLength={8}
-                        value={otpInput}
-                        onChange={(e) => setOtpInput(e.target.value)}
-                        placeholder="123456"
-                        className="w-full bg-white/8 border border-white/20 rounded-xl px-4 py-2.5 text-center font-mono-num text-base tracking-[0.35em] font-black text-white focus:outline-none focus:border-amber-400"
-                        autoFocus
                         required
                       />
                     </div>
+                  )}
 
-                    {authError && (
-                      <div className="text-xs text-rose-300 bg-rose-500/12 border border-rose-500/35 rounded-lg px-3 py-2 text-center">
-                        {authError}
+                  <div>
+                    <label className="block text-[11px] text-slate-300 font-semibold mb-1">
+                      رقم الهاتف المحمول
+                    </label>
+                    <div className="flex gap-2" dir="ltr">
+                      <select
+                        value={countryCode}
+                        onChange={(e) => setCountryCode(e.target.value)}
+                        className="bg-[#161d27] border border-white/15 rounded-xl px-2 py-2.5 text-xs font-bold text-amber-300 focus:outline-none focus:border-amber-400 shrink-0"
+                      >
+                        <option value="+20">+20 مصر</option>
+                        <option value="+966">+966 السعودية</option>
+                        <option value="+971">+971 الإمارات</option>
+                        <option value="+965">+965 الكويت</option>
+                        <option value="+974">+974 قطر</option>
+                        <option value="+962">+962 الأردن</option>
+                        <option value="+964">+964 العراق</option>
+                        <option value="+212">+212 المغرب</option>
+                        <option value="custom">دولي +</option>
+                      </select>
+                      <div className="relative flex-1">
+                        <Phone className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+                        <input
+                          type="tel"
+                          dir="ltr"
+                          value={phoneInput}
+                          onChange={(e) => setPhoneInput(e.target.value)}
+                          placeholder={countryCode === 'custom' ? '+201012345678' : '01012345678'}
+                          className="w-full bg-white/7 border border-white/15 rounded-xl pl-9 pr-3 py-2.5 text-xs font-mono-num text-white focus:outline-none focus:border-amber-400 text-left"
+                          required
+                        />
                       </div>
-                    )}
-
-                    <div className="flex gap-2">
-                      <button
-                        type="submit"
-                        disabled={authBusy}
-                        className="flex-1 py-2.5 bg-emerald-500 hover:bg-emerald-400 disabled:opacity-50 text-slate-950 font-extrabold text-xs rounded-xl transition-colors cursor-pointer"
-                      >
-                        {authBusy ? 'جاري التحقق...' : 'تأكيد الكود والدخول'}
-                      </button>
-                      <button
-                        type="button"
-                        disabled={authBusy}
-                        onClick={() => {
-                          setOtpInput('');
-                          resetPhoneOtp();
-                        }}
-                        className="px-3 py-2.5 bg-white/10 hover:bg-white/18 text-slate-200 font-bold text-xs rounded-xl cursor-pointer"
-                      >
-                        تغيير الرقم
-                      </button>
                     </div>
-                  </form>
-                )
-              ) : (
-                <div className="space-y-2.5">
-                  <div className="grid grid-cols-2 gap-1.5 bg-white/5 p-1 rounded-xl border border-white/10">
-                    <button
-                      type="button"
-                      onClick={() => {
-                        clearAuthError();
-                        setAuthTab('signup');
-                      }}
-                      className={`flex items-center justify-center gap-1.5 py-1.5 text-[11px] font-extrabold rounded-lg cursor-pointer transition-colors ${
-                        authTab === 'signup'
-                          ? 'bg-white/15 text-amber-300'
-                          : 'text-slate-400 hover:text-white'
-                      }`}
-                    >
-                      <UserPlus className="w-3 h-3" />
-                      <span>إنشاء حساب</span>
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => {
-                        clearAuthError();
-                        setAuthTab('login');
-                      }}
-                      className={`flex items-center justify-center gap-1.5 py-1.5 text-[11px] font-extrabold rounded-lg cursor-pointer transition-colors ${
-                        authTab === 'login'
-                          ? 'bg-white/15 text-amber-300'
-                          : 'text-slate-400 hover:text-white'
-                      }`}
-                    >
-                      <LogIn className="w-3 h-3" />
-                      <span>حساب حالي</span>
-                    </button>
                   </div>
 
-                  <form onSubmit={(e) => void handleEmailSubmit(e)} className="space-y-2.5 text-right">
-                    {authTab === 'signup' && (
-                      <div>
-                        <label className="block text-[11px] text-slate-300 font-semibold mb-1">
-                          الاسم الأولي للحساب
-                        </label>
-                        <input
-                          type="text"
-                          value={accountName}
-                          onChange={(e) => setAccountName(e.target.value)}
-                          maxLength={24}
-                          placeholder="مثال: أحمد / الزعيم"
-                          className="w-full bg-white/7 border border-white/15 rounded-xl px-3.5 py-2 text-xs font-bold text-white focus:outline-none focus:border-amber-400"
-                          required
-                        />
-                      </div>
-                    )}
-
-                    <div>
-                      <label className="block text-[11px] text-slate-300 font-semibold mb-1">
-                        البريد الإلكتروني (Gmail / Email)
-                      </label>
-                      <div className="relative">
-                        <Mail className="w-3.5 h-3.5 text-slate-400 absolute right-3 top-1/2 -translate-y-1/2 pointer-events-none" />
-                        <input
-                          type="email"
-                          dir="ltr"
-                          value={emailInput}
-                          onChange={(e) => setEmailInput(e.target.value)}
-                          placeholder="name@gmail.com"
-                          className="w-full bg-white/7 border border-white/15 rounded-xl pr-9 pl-3 py-2 text-xs text-white focus:outline-none focus:border-amber-400 text-left"
-                          required
-                        />
-                      </div>
+                  <div>
+                    <label className="block text-[11px] text-slate-300 font-semibold mb-1">
+                      كلمة المرور (لحماية حسابك)
+                    </label>
+                    <div className="relative">
+                      <KeyRound className="w-3.5 h-3.5 text-slate-400 absolute right-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+                      <input
+                        type="password"
+                        dir="ltr"
+                        value={phonePasswordInput}
+                        onChange={(e) => setPhonePasswordInput(e.target.value)}
+                        minLength={6}
+                        maxLength={72}
+                        placeholder="6 أحرف أو أرقام على الأقل"
+                        className="w-full bg-white/7 border border-white/15 rounded-xl pr-9 pl-3 py-2 text-xs text-white focus:outline-none focus:border-amber-400 text-left"
+                        required
+                      />
                     </div>
-
-                    <div>
-                      <label className="block text-[11px] text-slate-300 font-semibold mb-1">
-                        الرقم السري (كلمة المرور)
-                      </label>
-                      <div className="relative">
-                        <KeyRound className="w-3.5 h-3.5 text-slate-400 absolute right-3 top-1/2 -translate-y-1/2 pointer-events-none" />
-                        <input
-                          type="password"
-                          dir="ltr"
-                          value={passwordInput}
-                          onChange={(e) => setPasswordInput(e.target.value)}
-                          minLength={6}
-                          placeholder="••••••"
-                          className="w-full bg-white/7 border border-white/15 rounded-xl pr-9 pl-3 py-2 text-xs text-white focus:outline-none focus:border-amber-400 text-left"
-                          required
-                        />
-                      </div>
-                    </div>
-
-                    {authError && (
-                      <div className="text-xs text-rose-300 bg-rose-500/12 border border-rose-500/35 rounded-lg px-3 py-2 text-center">
-                        {authError}
-                      </div>
-                    )}
-
-                    <button
-                      type="submit"
-                      disabled={authBusy}
-                      className="w-full py-2.5 bg-amber-500 hover:bg-amber-400 disabled:opacity-50 text-slate-950 font-extrabold text-xs rounded-xl transition-colors cursor-pointer"
-                    >
-                      {authBusy
-                        ? 'جاري التنفيذ...'
-                        : authTab === 'signup'
-                        ? 'إنشاء الحساب والدخول'
-                        : 'تسجيل الدخول بالبريد'}
-                    </button>
-                  </form>
-                </div>
-              )}
-
-              <div className="grid grid-cols-2 gap-2 pt-1">
-                <button
-                  type="button"
-                  disabled={authBusy}
-                  onClick={() => void runOAuth(signInWithFacebook)}
-                  className="flex items-center justify-center gap-2 px-3 py-2 bg-[#1877F2] hover:bg-[#166fe5] disabled:opacity-50 text-white font-extrabold text-xs rounded-xl transition-colors cursor-pointer"
-                >
-                  <span className="font-black text-sm">f</span>
-                  <span>Facebook</span>
-                </button>
-
-                <button
-                  type="button"
-                  disabled={authBusy}
-                  onClick={() => void runOAuth(signInWithTikTok)}
-                  className="flex items-center justify-center gap-2 px-3 py-2 bg-[#161823] hover:bg-[#1f2230] border border-cyan-400/50 disabled:opacity-50 text-white font-extrabold text-xs rounded-xl transition-colors cursor-pointer"
-                >
-                  <span className="font-black text-cyan-300 text-sm">♪</span>
-                  <span>TikTok</span>
-                </button>
-              </div>
-            </div>
-
-            {/* Standalone Offline Option Card */}
-            <div className="bg-[#0e131a]/95 border border-cyan-400/40 rounded-2xl p-4 space-y-3 shadow-2xl">
-              <div className="flex items-center gap-3 text-right">
-                <div className="w-10 h-10 rounded-xl bg-cyan-500/15 border border-cyan-400/40 flex items-center justify-center shrink-0">
-                  <WifiOff className="w-5 h-5 text-cyan-300" />
-                </div>
-                <div className="flex-1 min-w-0">
-                  <div className="text-sm font-black text-white">اللعب أوفلاين (بدون تسجيل)</div>
-                  <div className="text-[11px] text-slate-400">
-                    خيار مستقل للعب مباشرة ضد البوتات على جهازك بدون إنترنت
                   </div>
-                </div>
+
+                  {authError && (
+                    <div className="text-xs text-rose-300 bg-rose-500/12 border border-rose-500/35 rounded-lg px-3 py-2 text-center">
+                      {authError}
+                    </div>
+                  )}
+
+                  <button
+                    type="submit"
+                    disabled={authBusy}
+                    className="w-full py-2.5 bg-amber-500 hover:bg-amber-400 disabled:opacity-50 text-slate-950 font-extrabold text-xs rounded-xl transition-colors cursor-pointer"
+                  >
+                    {authBusy
+                      ? 'جاري الدخول...'
+                      : phoneTab === 'signup'
+                      ? 'تسجيل الحساب والدخول مباشرة'
+                      : 'الدخول مباشرة برقم الهاتف'}
+                  </button>
+                </form>
               </div>
+            ) : (
+              <div className="space-y-2.5">
+                <div className="grid grid-cols-2 gap-1.5 bg-white/5 p-1 rounded-xl border border-white/10">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      clearAuthError();
+                      setAuthTab('signup');
+                    }}
+                    className={`flex items-center justify-center gap-1.5 py-1.5 text-[11px] font-extrabold rounded-lg cursor-pointer transition-colors ${
+                      authTab === 'signup'
+                        ? 'bg-white/15 text-amber-300'
+                        : 'text-slate-400 hover:text-white'
+                    }`}
+                  >
+                    <UserPlus className="w-3 h-3" />
+                    <span>إنشاء حساب</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      clearAuthError();
+                      setAuthTab('login');
+                    }}
+                    className={`flex items-center justify-center gap-1.5 py-1.5 text-[11px] font-extrabold rounded-lg cursor-pointer transition-colors ${
+                      authTab === 'login'
+                        ? 'bg-white/15 text-amber-300'
+                        : 'text-slate-400 hover:text-white'
+                    }`}
+                  >
+                    <LogIn className="w-3 h-3" />
+                    <span>حساب حالي</span>
+                  </button>
+                </div>
+
+                <form onSubmit={(e) => void handleEmailSubmit(e)} className="space-y-2.5 text-right">
+                  {authTab === 'signup' && (
+                    <div>
+                      <label className="block text-[11px] text-slate-300 font-semibold mb-1">
+                        الاسم الأولي للحساب
+                      </label>
+                      <input
+                        type="text"
+                        value={accountName}
+                        onChange={(e) => setAccountName(e.target.value)}
+                        maxLength={24}
+                        placeholder="مثال: أحمد / الزعيم"
+                        className="w-full bg-white/7 border border-white/15 rounded-xl px-3.5 py-2 text-xs font-bold text-white focus:outline-none focus:border-amber-400"
+                        required
+                      />
+                    </div>
+                  )}
+
+                  <div>
+                    <label className="block text-[11px] text-slate-300 font-semibold mb-1">
+                      البريد الإلكتروني (Gmail / Email)
+                    </label>
+                    <div className="relative">
+                      <Mail className="w-3.5 h-3.5 text-slate-400 absolute right-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+                      <input
+                        type="email"
+                        dir="ltr"
+                        value={emailInput}
+                        onChange={(e) => setEmailInput(e.target.value)}
+                        placeholder="name@gmail.com"
+                        className="w-full bg-white/7 border border-white/15 rounded-xl pr-9 pl-3 py-2 text-xs text-white focus:outline-none focus:border-amber-400 text-left"
+                        required
+                      />
+                    </div>
+                  </div>
+
+                  <div>
+                    <label className="block text-[11px] text-slate-300 font-semibold mb-1">
+                      الرقم السري (كلمة المرور)
+                    </label>
+                    <div className="relative">
+                      <KeyRound className="w-3.5 h-3.5 text-slate-400 absolute right-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+                      <input
+                        type="password"
+                        dir="ltr"
+                        value={passwordInput}
+                        onChange={(e) => setPasswordInput(e.target.value)}
+                        minLength={6}
+                        placeholder="••••••"
+                        className="w-full bg-white/7 border border-white/15 rounded-xl pr-9 pl-3 py-2 text-xs text-white focus:outline-none focus:border-amber-400 text-left"
+                        required
+                      />
+                    </div>
+                  </div>
+
+                  {authError && (
+                    <div className="text-xs text-rose-300 bg-rose-500/12 border border-rose-500/35 rounded-lg px-3 py-2 text-center">
+                      {authError}
+                    </div>
+                  )}
+
+                  <button
+                    type="submit"
+                    disabled={authBusy}
+                    className="w-full py-2.5 bg-amber-500 hover:bg-amber-400 disabled:opacity-50 text-slate-950 font-extrabold text-xs rounded-xl transition-colors cursor-pointer"
+                  >
+                    {authBusy
+                      ? 'جاري التنفيذ...'
+                      : authTab === 'signup'
+                      ? 'إنشاء الحساب والدخول'
+                      : 'تسجيل الدخول بالبريد'}
+                  </button>
+                </form>
+              </div>
+            )}
+
+            <div className="grid grid-cols-2 gap-2 pt-1">
               <button
                 type="button"
                 disabled={authBusy}
-                onClick={() => enterOfflineMode(undefined, false)}
-                className="w-full flex items-center justify-center gap-2 py-2.5 bg-cyan-500/20 hover:bg-cyan-500/30 disabled:opacity-50 border border-cyan-400/55 text-cyan-200 font-extrabold text-xs sm:text-sm rounded-xl transition-colors cursor-pointer"
+                onClick={() => void runOAuth(signInWithFacebook)}
+                className="flex items-center justify-center gap-2 px-3 py-2 bg-[#1877F2] hover:bg-[#166fe5] disabled:opacity-50 text-white font-extrabold text-xs rounded-xl transition-colors cursor-pointer"
               >
-                <Shield className="w-4 h-4 text-cyan-300" />
-                <span>العب أوفلاين الآن</span>
+                <span className="font-black text-sm">f</span>
+                <span>Facebook</span>
+              </button>
+
+              <button
+                type="button"
+                disabled={authBusy}
+                onClick={() => void runOAuth(signInWithTikTok)}
+                className="flex items-center justify-center gap-2 px-3 py-2 bg-[#161823] hover:bg-[#1f2230] border border-cyan-400/50 disabled:opacity-50 text-white font-extrabold text-xs rounded-xl transition-colors cursor-pointer"
+              >
+                <span className="font-black text-cyan-300 text-sm">♪</span>
+                <span>TikTok</span>
               </button>
             </div>
-            </>
-          )}
+          </div>
+
+          {/* Small subtle side/bottom button solely for manual Offline Bots mode */}
+          <div className="flex items-center justify-end">
+            <button
+              type="button"
+              disabled={authBusy}
+              onClick={() => enterOfflineMode(undefined, false)}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[#0e131a]/88 hover:bg-cyan-500/20 border border-white/15 hover:border-cyan-400/45 text-[11px] font-bold text-slate-300 hover:text-cyan-200 transition-colors cursor-pointer shadow"
+            >
+              <WifiOff className="w-3 h-3 text-cyan-300" />
+              <span>وضع الأوفلاين (بوتات)</span>
+            </button>
+          </div>
         </div>
       </div>
     );
@@ -643,7 +606,7 @@ export const AuthGateModal: React.FC = () => {
               </div>
               <h2 className="text-xl font-black text-white">اختر اسمك وصورتك</h2>
               <p className="text-[11px] text-slate-400">
-                اختر أي اسم مختلف عن حساب {user?.email || user?.phoneNumber || 'دخولك المحلي'}، ويمكنك تغييره لاحقاً من اللوبي.
+                اختر أي اسم مختلف عن حساب {user?.email || user?.phoneNumber || phoneAccountLabel || 'دخولك المحلي'}، ويمكنك تغييره لاحقاً من اللوبي.
               </p>
             </div>
           </div>

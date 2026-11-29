@@ -334,11 +334,15 @@ export const TitleLobbyOverlay: React.FC<TitleLobbyOverlayProps> = ({
               </h1>
               <p className="text-xs font-bold text-amber-400 mt-1 flex items-center gap-2">
                 <span>اللوبي · ساحة المعركة الملكية</span>
-                {offlineMode && !wsConnected && (
+                {offlineMode ? (
                   <span className="px-2 py-0.5 rounded bg-cyan-500/20 border border-cyan-400/40 text-[10px] text-cyan-200 font-extrabold">
-                    وضع محلي (أوفلاين ببوتات)
+                    وضع الأوفلاين (بوتات)
                   </span>
-                )}
+                ) : !wsConnected ? (
+                  <span className="px-2 py-0.5 rounded bg-amber-500/15 border border-amber-400/35 text-[10px] text-amber-200 font-extrabold">
+                    جاري الاتصال بالسيرفر...
+                  </span>
+                ) : null}
               </p>
             </div>
           </div>
@@ -715,8 +719,8 @@ export const TitleLobbyOverlay: React.FC<TitleLobbyOverlayProps> = ({
                 <span>
                   {members.length > 1
                     ? `ابدأ المعركة (${readyCount}/${members.length})`
-                    : offlineMode && !wsConnected
-                    ? 'ابدأ المعركة (لعب محلي)'
+                    : offlineMode
+                    ? 'ابدأ المعركة (أوفلاين بوتات)'
                     : 'ابدأ المعركة'}
                 </span>
               </button>
