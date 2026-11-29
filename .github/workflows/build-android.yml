@@ -42,9 +42,14 @@ jobs:
           export ANDROID_HOME=/usr/local/lib/android/sdk
           export PATH=$ANDROID_HOME/cmdline-tools/latest/bin:$ANDROID_HOME/platform-tools:$PATH
           npm install --no-save --legacy-peer-deps @capacitor/core @capacitor/cli @capacitor/android
-          if [ ! -f "capacitor.config.json" ] && [ ! -f "capacitor.config.ts" ]; then
-            npx cap init "Saqr Clash" "com.saqrclash.game" --web-dir dist
-          fi
+          rm -f capacitor.config.ts capacitor.config.mts capacitor.config.cts
+          cat << 'EOF' > capacitor.config.json
+          {
+            "appId": "com.saqrclash.game",
+            "appName": "Saqr Clash",
+            "webDir": "dist"
+          }
+          EOF
           if [ ! -d "android" ]; then
             npx cap add android
           fi
