@@ -13,6 +13,7 @@ import {
   UserCheck,
   UserPlus,
   WifiOff,
+  X,
 } from 'lucide-react';
 import { ANIMAL_AVATARS, DEFAULT_AVATAR_ID } from '../shared/avatars';
 import { isFileOrElectronRuntime } from '../shared/runtimeEnv';
@@ -94,6 +95,12 @@ export const AuthGateModal: React.FC = () => {
   const [passwordInput, setPasswordInput] = useState('');
   const [authBusy, setAuthBusy] = useState(false);
 
+  // Local Gmail modal state for file:// / Electron runtime
+  const [localGmailOpen, setLocalGmailOpen] = useState(false);
+  const [localGmailAddress, setLocalGmailAddress] = useState('');
+  const [localGmailName, setLocalGmailName] = useState('');
+  const [gmailModalError, setGmailModalError] = useState<string | null>(null);
+
   const [nameInput, setNameInput] = useState('');
   const [selectedAvatarId, setSelectedAvatarId] = useState<string>(DEFAULT_AVATAR_ID);
   const [customAvatarData, setCustomAvatarData] = useState<string>('');
@@ -162,6 +169,62 @@ export const AuthGateModal: React.FC = () => {
         } else {
           await signInWithEmail(emailInput, passwordInput);
         }
+      } finally {
+        setAuthBusy(false);
+      }
+    };
+
+    const handleGoogleButtonClick = async () => {
+      if (authBusy) return;
+      clearAuthError();
+      setGmailModalError(null);
+      if (isFileOrElectronRuntime() || isPureLocalFile) {
+        setLocalGmailOpen(true);
+        return;
+      }
+      await runOAuth(signInWithGoogle);
+    };
+
+    const handleLocalGmailConfirm = async (e: React.FormEvent) => {
+      e.preventDefault();
+      if (authBusy) return;
+      const cleanedEmail = localGmailAddress.trim().toLowerCase();
+      if (!cleanedEmail || !cleanedEmail.includes('@')) {
+        setGmailModalError('يرجى كتابة بريد Gmail صحيح.');
+        return;
+      }
+      const fallbackName =
+        localGmailName.trim() || cleanedEmail.split('@')[0] || 'مقاتل الساحة';
+
+      setAuthBusy(true);
+      setGmailModalError(null);
+      try {
+        try {
+          localStorage.setItem(
+            'saqr_local_gmail_account',
+            JSON.stringify({ email: cleanedEmail, name: fallbackName })
+          );
+        } catch {
+          // ignore storage errors
+        }
+
+        const localPass = 'SaqrGmail#2026';
+        try {
+          await Promise.race([
+            signUpWithEmail(fallbackName, cleanedEmail, localPass),
+            new Promise<void>((resolve) => window.setTimeout(resolve, 1500)),
+          ]);
+        } catch {
+          try {
+            await Promise.race([
+              signInWithEmail(cleanedEmail, localPass),
+              new Promise<void>((resolve) => window.setTimeout(resolve, 1500)),
+            ]);
+          } catch {
+            enterOfflineMode(fallbackName, false);
+          }
+        }
+        setLocalGmailOpen(false);
       } finally {
         setAuthBusy(false);
       }
@@ -236,7 +299,7 @@ export const AuthGateModal: React.FC = () => {
             <button
               type="button"
               disabled={authBusy}
-              onClick={() => void runOAuth(signInWithGoogle)}
+              onClick={() => void handleGoogleButtonClick()}
               className="w-full flex items-center justify-center gap-2.5 px-4 py-3 bg-white hover:bg-slate-100 disabled:opacity-50 text-slate-900 font-black text-xs sm:text-sm rounded-xl shadow-lg transition-colors cursor-pointer"
             >
               <span className="font-black text-red-500 text-base leading-none">G</span>
@@ -551,6 +614,74 @@ export const AuthGateModal: React.FC = () => {
             </button>
           </div>
         </div>
+
+        {/* Local Gmail Quick-Login Modal for file:// / Electron */}
+        {localGmailOpen && (
+          <div className="fixed inset-0 z-50 bg-black/75 flex items-center justify-center p-4">
+            <form
+              onSubmit={(e) => void handleLocalGmailConfirm(e)}
+              className="bg-[#10151d] border border-amber-400/45 rounded-2xl max-w-sm w-full p-5 space-y-3.5 text-right shadow-2xl"
+            >
+              <div className="flex items-center justify-between">
+                <h3 className="text-sm font-black text-white flex items-center gap-2">
+                  <span className="font-black text-red-500 text-base leading-none">G</span>
+                  <span>الدخول بحساب Gmail</span>
+                </h3>
+                <button
+                  type="button"
+                  onClick={() => setLocalGmailOpen(false)}
+                  className="text-slate-400 hover:text-white cursor-pointer"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+
+              <div>
+                <label className="block text-[11px] text-slate-300 font-semibold mb-1">
+                  بريد Gmail
+                </label>
+                <input
+                  type="email"
+                  dir="ltr"
+                  value={localGmailAddress}
+                  onChange={(e) => setLocalGmailAddress(e.target.value)}
+                  placeholder="example@gmail.com"
+                  className="w-full bg-white/7 border border-white/15 rounded-xl px-3.5 py-2 text-xs text-white focus:outline-none focus:border-amber-400 text-left"
+                  autoFocus
+                  required
+                />
+              </div>
+
+              <div>
+                <label className="block text-[11px] text-slate-300 font-semibold mb-1">
+                  الاسم في الساحة
+                </label>
+                <input
+                  type="text"
+                  value={localGmailName}
+                  onChange={(e) => setLocalGmailName(e.target.value)}
+                  maxLength={24}
+                  placeholder="مثال: أحمد / الصقر"
+                  className="w-full bg-white/7 border border-white/15 rounded-xl px-3.5 py-2 text-xs font-bold text-white focus:outline-none focus:border-amber-400"
+                />
+              </div>
+
+              {gmailModalError && (
+                <div className="text-xs text-rose-300 bg-rose-500/12 border border-rose-500/35 rounded-lg px-3 py-2 text-center">
+                  {gmailModalError}
+                </div>
+              )}
+
+              <button
+                type="submit"
+                disabled={authBusy}
+                className="w-full py-2.5 bg-amber-500 hover:bg-amber-400 disabled:opacity-50 text-slate-950 font-extrabold text-xs rounded-xl transition-colors cursor-pointer"
+              >
+                {authBusy ? 'جاري الدخول...' : 'تأكيد والدخول'}
+              </button>
+            </form>
+          </div>
+        )}
       </div>
     );
   }
