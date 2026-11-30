@@ -77,6 +77,8 @@ jobs:
                   f.write(xml)
 
           icon_candidates = [
+              "public/app-icon.png",
+              "app-icon.png",
               "public/apple-touch-icon.png",
               "public/icon.png",
               "src/assets/images/battle_action_backdrop_1795820516350.jpg",
