@@ -56,6 +56,53 @@ jobs:
           npx cap copy android
           npx cap sync android
 
+      - name: Configure Landscape & App Icon
+        run: |
+          export ANDROID_HOME=/usr/local/lib/android/sdk
+          export PATH=$ANDROID_HOME/cmdline-tools/latest/bin:$ANDROID_HOME/platform-tools:$PATH
+          python3 - << 'PYEOF'
+          import os, shutil, subprocess
+
+          manifest_path = "android/app/src/main/AndroidManifest.xml"
+          if os.path.exists(manifest_path):
+              with open(manifest_path, "r", encoding="utf-8") as f:
+                  xml = f.read()
+              if 'android:screenOrientation=' not in xml:
+                  xml = xml.replace(
+                      "<activity",
+                      '<activity\n            android:screenOrientation="sensorLandscape"',
+                      1
+                  )
+              with open(manifest_path, "w", encoding="utf-8") as f:
+                  f.write(xml)
+
+          icon_candidates = [
+              "public/apple-touch-icon.png",
+              "public/icon.png",
+              "src/assets/images/battle_action_backdrop_1795820516350.jpg",
+          ]
+          src_img = next((p for p in icon_candidates if os.path.exists(p)), None)
+          if src_img:
+              sizes = {
+                  "mipmap-mdpi": 48,
+                  "mipmap-hdpi": 72,
+                  "mipmap-xhdpi": 96,
+                  "mipmap-xxhdpi": 144,
+                  "mipmap-xxxhdpi": 192,
+              }
+              for folder, px in sizes.items():
+                  out_dir = f"android/app/src/main/res/{folder}"
+                  os.makedirs(out_dir, exist_ok=True)
+                  for name in ["ic_launcher.png", "ic_launcher_round.png", "ic_launcher_foreground.png"]:
+                      dst = os.path.join(out_dir, name)
+                      if shutil.which("convert"):
+                          subprocess.run(["convert", src_img, "-resize", f"{px}x{px}!", dst], check=False)
+                      elif shutil.which("ffmpeg"):
+                          subprocess.run(["ffmpeg", "-y", "-i", src_img, "-vf", f"scale={px}:{px}", dst], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=False)
+                      else:
+                          shutil.copyfile(src_img, dst)
+          PYEOF
+
       - name: Build debug APK
         run: |
           export ANDROID_HOME=/usr/local/lib/android/sdk
