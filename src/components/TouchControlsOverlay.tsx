@@ -106,7 +106,7 @@ export const TouchControlsOverlay: React.FC<TouchControlsOverlayProps> = ({
     setKnobOffset({ x: dx, y: dy });
 
     const normX = dx / maxRadius;
-    const normY = -dy / maxRadius; // up on screen = forward (+1)
+    const normY = -dy / maxRadius;
     const sprint = normY > 0.78 && dist > maxRadius * 0.8;
     setJoySprinting(sprint);
     onVirtualMove(normX, normY, sprint);
@@ -126,7 +126,7 @@ export const TouchControlsOverlay: React.FC<TouchControlsOverlayProps> = ({
     try {
       e.currentTarget.setPointerCapture(e.pointerId);
     } catch {
-      // Ignore capture issues on some iOS Safari views
+      // Ignore capture issues on mobile WebViews
     }
   };
 
@@ -149,7 +149,8 @@ export const TouchControlsOverlay: React.FC<TouchControlsOverlayProps> = ({
   };
 
   const activeWeapon = WEAPONS[hud.weaponId];
-  const canCycleZoom = activeWeapon && activeWeapon.scopeZoomX >= 2 && hud.isAds && hud.activeSlot === 'weapon';
+  const canCycleZoom =
+    activeWeapon && activeWeapon.scopeZoomX >= 2 && hud.isAds && hud.activeSlot === 'weapon';
 
   const FireIcon =
     hud.activeSlot === 'grenade'
@@ -162,7 +163,6 @@ export const TouchControlsOverlay: React.FC<TouchControlsOverlayProps> = ({
 
   return (
     <div className="pointer-events-none fixed inset-0 z-10 select-none touch-none overflow-hidden">
-      {/* Open Camera Drag Aim Surface (multi-touch safe behind buttons) */}
       <div
         onPointerDown={handleLookDown}
         onPointerMove={handleLookMove}
@@ -172,11 +172,10 @@ export const TouchControlsOverlay: React.FC<TouchControlsOverlayProps> = ({
       />
 
       {hud.drivingVehicle ? (
-        /* Mobile Vehicle Steering & Pedals */
         <>
           <div
             style={btnStyle}
-            className="pointer-events-auto fixed bottom-24 left-4 flex items-center gap-2.5 z-20 touch-none"
+            className="pointer-events-auto fixed bottom-32 left-4 flex items-center gap-2.5 z-20 touch-none"
           >
             <button
               type="button"
@@ -210,7 +209,7 @@ export const TouchControlsOverlay: React.FC<TouchControlsOverlayProps> = ({
 
           <div
             style={btnStyle}
-            className="pointer-events-auto fixed bottom-24 right-4 flex flex-col items-end gap-2.5 z-20 touch-none"
+            className="pointer-events-auto fixed bottom-32 right-4 flex flex-col items-end gap-2.5 z-20 touch-none"
           >
             <button
               type="button"
@@ -249,7 +248,7 @@ export const TouchControlsOverlay: React.FC<TouchControlsOverlayProps> = ({
                 onPointerUp={() => setDriveState((d) => ({ ...d, gas: false }))}
                 onPointerCancel={() => setDriveState((d) => ({ ...d, gas: false }))}
                 onPointerLeave={() => setDriveState((d) => ({ ...d, gas: false }))}
-                className="w-18 h-20 rounded-2xl bg-emerald-600/80 border-2 border-emerald-300/75 active:bg-emerald-500 text-white flex flex-col items-center justify-center shadow-xl"
+                className="w-[72px] h-20 rounded-2xl bg-emerald-600/80 border-2 border-emerald-300/75 active:bg-emerald-500 text-white flex flex-col items-center justify-center shadow-xl"
               >
                 <ArrowUp className="w-7 h-7" />
                 <span className="text-[11px] font-extrabold">بنزين</span>
@@ -258,9 +257,7 @@ export const TouchControlsOverlay: React.FC<TouchControlsOverlayProps> = ({
           </div>
         </>
       ) : (
-        /* On-Foot Mobile Analog Stick & Action Cluster */
         <>
-          {/* Bottom-Left Analog Joystick */}
           <div
             ref={joyRef}
             style={{ width: padSizePx, height: padSizePx, opacity: settings.touchOpacity }}
@@ -284,7 +281,7 @@ export const TouchControlsOverlay: React.FC<TouchControlsOverlayProps> = ({
             onPointerCancel={(e) => {
               if (joyPointerIdRef.current === e.pointerId) resetJoystick();
             }}
-            className={`pointer-events-auto fixed bottom-24 left-4 rounded-full border-2 flex items-center justify-center z-20 touch-none ${
+            className={`pointer-events-auto fixed bottom-32 left-4 rounded-full border-2 flex items-center justify-center z-20 touch-none ${
               joySprinting
                 ? 'bg-amber-500/22 border-amber-400 shadow-[0_0_20px_rgba(245,158,11,0.35)]'
                 : 'bg-[#0c1015]/78 border-white/25'
@@ -305,10 +302,9 @@ export const TouchControlsOverlay: React.FC<TouchControlsOverlayProps> = ({
             </div>
           </div>
 
-          {/* Contextual Action Buttons (Loot / Revive / Recall / Vehicle Enter) */}
           <div
             style={btnStyle}
-            className="pointer-events-auto fixed bottom-56 right-4 flex flex-col items-end gap-2 z-20 touch-none"
+            className="pointer-events-auto fixed bottom-60 right-4 flex flex-col items-end gap-2 z-20 touch-none"
           >
             {hud.nearbyKnockedTeammate && !hud.knocked && (
               <button
@@ -367,13 +363,11 @@ export const TouchControlsOverlay: React.FC<TouchControlsOverlayProps> = ({
             )}
           </div>
 
-          {/* Bottom-Right Tactical Fire, Scope, Jump, Crouch, Reload & Swap Cluster */}
           {!hud.knocked && (
             <div
               style={btnStyle}
-              className="pointer-events-auto fixed bottom-24 right-3 flex items-end gap-2.5 z-20 touch-none"
+              className="pointer-events-auto fixed bottom-32 right-3 flex items-end gap-2.5 z-20 touch-none"
             >
-              {/* Left side of cluster: Utility Actions */}
               <div className="flex flex-col items-end gap-2">
                 <div className="flex items-center gap-2">
                   {canCycleZoom && (
@@ -467,7 +461,7 @@ export const TouchControlsOverlay: React.FC<TouchControlsOverlayProps> = ({
                       e.stopPropagation();
                       onToggleAds();
                     }}
-                    className={`w-13 h-13 rounded-full border-2 flex flex-col items-center justify-center text-[10px] font-extrabold shadow-lg ${
+                    className={`w-[52px] h-[52px] rounded-full border-2 flex flex-col items-center justify-center text-[10px] font-extrabold shadow-lg ${
                       hud.isAds
                         ? 'bg-cyan-500/85 border-white text-slate-950'
                         : 'bg-[#0c1015]/85 border-cyan-400/60 text-cyan-200'
@@ -479,7 +473,6 @@ export const TouchControlsOverlay: React.FC<TouchControlsOverlayProps> = ({
                 </div>
               </div>
 
-              {/* Large Primary Fire / Throw Thumb Button */}
               <button
                 type="button"
                 onPointerDown={(e) => {
@@ -500,6 +493,12 @@ export const TouchControlsOverlay: React.FC<TouchControlsOverlayProps> = ({
                 }}
                 onPointerCancel={(e) => {
                   if (firePointerIdRef.current === e.pointerId) {
+                    firePointerIdRef.current = null;
+                    onVirtualFire(false);
+                  }
+                }}
+                onPointerLeave={() => {
+                  if (firePointerIdRef.current !== null) {
                     firePointerIdRef.current = null;
                     onVirtualFire(false);
                   }
